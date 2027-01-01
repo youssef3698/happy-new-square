@@ -322,8 +322,69 @@ test("the same card in two tabs, a removed member, and a double line", async () 
   await button(typer, "Edit or set a goal").click();
   await typer.locator("textarea").fill("Mid-sentence");
   await typer.waitForTimeout(2500);
-  assert.equal(await typer.locator("textarea").inputValue(), "Mid-sentence");
+  assert.equal(await typer.locator("dialog[open] textarea").inputValue({ timeout: 2000 }), "Mid-sentence");
   await button(typer, "Close").click();
+
+  // Groups changing in one tab while another is switching to the saved card
+  const hold = async (page, path) => { // requests wait until the returned function is called
+    let release;
+    const gate = new Promise((ok) => { release = ok; });
+    await page.route(path, async (route) => { await gate; await route.continue(); });
+    return release;
+  };
+  const startGroup = async (page, name) => {
+    await page.getByLabel("Group name").fill(name);
+    await button(page, "Start").click();
+    await page.getByRole("heading", { name: "Invite people" }).waitFor();
+    await button(page, "Close").click();
+  };
+  const pair = async () => {
+    const main = await device(PHONE);
+    await main.goto(SITE);
+    await button(main, "Fill it with ideas").click();
+    await main.getByText("Card full.").waitFor();
+    const other = await main.context().newPage();
+    await other.goto(SITE);
+    await other.locator(".ticket").waitFor();
+    await button(main, "Start a group").click();
+    await main.getByLabel("Your nickname").fill("Gus");
+    return [main, other];
+  };
+  const [mover, follower] = await pair();
+  const releaseMe = await hold(follower, "**/api/me");
+  const releaseBoard = await hold(follower, "**/api/board/**");
+  await startGroup(mover, "First Club");
+  await button(mover, "Group").click();
+  await button(mover, "Start another group").click();
+  await startGroup(mover, "Second Club");
+  const boardAsked = follower.waitForRequest("**/api/board/**");
+  releaseMe();
+  const shown = new URL((await boardAsked).url()).searchParams.get("group");
+  await button(mover, "Group").click();
+  await button(mover, "First Club").click();
+  await mover.getByText("First Club").first().waitFor();
+  releaseBoard();
+  await follower.getByText("Second Club").first().waitFor();
+  const played = follower.waitForRequest("**/api/card/**");
+  await crossOff(follower, 7);
+  assert.equal(new URL((await played).url()).searchParams.get("group"), shown, "plays in the group on the screen");
+
+  const [leaver, writer] = await pair();
+  const releaseGone = await hold(writer, "**/api/board/**");
+  const goneAsked = writer.waitForRequest("**/api/board/**");
+  await startGroup(leaver, "Short Club");
+  await goneAsked;
+  await square(writer, 3).click();
+  await button(writer, "Edit or set a goal").click();
+  await writer.locator("textarea").fill("Still typing");
+  await button(leaver, "Group").click();
+  await button(leaver, "Leave this group").click();
+  await leaver.locator("dialog[open]").waitFor({ state: "detached" });
+  const goneSeen = writer.waitForResponse("**/api/board/**");
+  releaseGone();
+  assert.equal((await goneSeen).status(), 404);
+  await writer.waitForTimeout(1500);
+  assert.equal(await writer.locator("dialog[open] textarea").inputValue({ timeout: 2000 }), "Still typing");
 
   // Two devices editing one square, and deleting a saved card next to a separate unsaved one
   const a = await device(PHONE);

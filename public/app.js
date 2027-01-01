@@ -44,7 +44,7 @@ async function api(method, path, data, as = state.player) {
   const json = await res.json().catch(() => ({}));
   if (res.status === 401 && state.player) disconnect();
   // Removed from the group, or it was deleted: carry on with what's left.
-  if (json.gone && !regrouping) {
+  if (json.gone && state.player && !regrouping) {
     regrouping = true;
     try { await regroup(); } finally { regrouping = false; }
   }
@@ -169,11 +169,12 @@ async function send(action) {
 
 // Another tab saved this browser's card. Fetches all of it before anything on the page changes.
 async function savedElsewhere() {
+  const { year } = state;
   const me = await api("GET", "/me");
   if (!me.player) return null;
   const groupId = pick(me.groups);
-  const board = await api("GET", `/board/${state.year}${groupId ? `?group=${groupId}` : ""}`, undefined, me.player);
-  return () => { connect(me); setBoard(board); };
+  const board = await api("GET", `/board/${year}${groupId ? `?group=${groupId}` : ""}`, undefined, me.player);
+  return () => { connect(me, groupId); state.year = year; setBoard(board); }; // the year or group may have changed meanwhile
 }
 
 // Tabs take turns with the card in this browser, so none of them changes it while another is saving it.

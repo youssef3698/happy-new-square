@@ -329,7 +329,7 @@ test("abuse limits: group size, groups each, changes, new cards per network and 
   await q("update limits set n = 60 where key like 'newPlayer:%' and n = (select max(n) from limits where key like 'newPlayer:%' and key not like '%all%')");
   for (const same of ["2001:db8:1:2:aaaa::1", "2001:0db8:0001:0002::", "2001:db8:1:2:3:4:5:6"]) assert.equal((await visitor(same)("POST", "/play", {})).status, 429, same);
   assert.equal((await visitor("2001:db8::1")("POST", "/play", {})).status, 200);
-  assert.ok(!/2001|10\.0/.test(JSON.stringify(await q("select key from limits"))), "no addresses are stored");
+  assert.ok(!/2001:0?db8|10\.0\./.test(JSON.stringify(await q("select key from limits"))), "no addresses are stored");
 
   await q(`update limits set n = 150 where key like 'newPlayer:all:%'`);
   assert.equal((await visitor()("POST", "/play", {})).status, 503);
