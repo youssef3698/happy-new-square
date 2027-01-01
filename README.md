@@ -4,6 +4,8 @@ A bingo card for your year: 24 things you want to do, a free square in the middl
 
 ![A group's board with a finished line](docs/card.png)
 
+[Make a card](https://happy-new-square.youssef3698.workers.dev) or [try the demo](https://youssef3698.github.io/happy-new-square/) with made-up players.
+
 Free, no ads, no accounts. Inspired by [a YouTube short by magnify](https://www.youtube.com/shorts/cy5NJ4cNy1M). This is an independent project, not made or endorsed by the channel.
 
 ## Run it
@@ -19,6 +21,8 @@ Needs Node 22 or newer.
 - **Alone:** the card stays in the browser's storage. The page makes no API calls, so most visitors only cost static files.
 - **Saved:** the card moves to the server and you get a private link. That link is the only key, and only its hash is stored.
 - **Groups:** up to 30 people join by invite link. Everyone sees every card but can only change their own. One card per person, shared with all their groups.
+
+The demo is the same page without a server. `node scripts/make-demo.js` rebuilds it into `docs/` after a change.
 
 The rules live in `public/game.js`. The browser runs them for cards on the device, the server for saved ones.
 
@@ -43,8 +47,10 @@ Network addresses are only used as a keyed hash that changes daily. "Delete all 
 
 ## Host your own (Cloudflare, free plan)
 
-1. Run `npx wrangler login`, then `npx wrangler d1 create happy-new-square --jurisdiction eu`. Put the id it prints in `wrangler.jsonc`.
-2. Set `APP_ORIGIN` in `wrangler.jsonc` to your address and replace `example.com` in `public/index.html`. `npm run launch-check` lists what's left.
+`wrangler.jsonc` and the links in `public/` point at the original site, so change those first.
+
+1. Run `npx wrangler login`, then `npx wrangler d1 create happy-new-square --jurisdiction eu`. Put the id it prints in `wrangler.jsonc`, in place of the one there.
+2. Set `APP_ORIGIN` in `wrangler.jsonc` to your address and in the `og:image` line of `public/index.html`.
 3. Read `public/privacy.html` and make it true for you: your contact, host and region.
 4. Run `npm run deploy`, then `npx wrangler secret put PEPPER` with a long random value. It scrambles network addresses for the abuse limits. Saving cards fails until it's set.
 

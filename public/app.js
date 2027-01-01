@@ -380,7 +380,8 @@ function render() {
     h("footer", { class: "about" },
       h("p", {}, "Inspired by ", h("a", { href: "https://www.youtube.com/shorts/cy5NJ4cNy1M", rel: "noopener" }, "a YouTube short by magnify"),
         ". This is an independent project, not made or endorsed by the channel."),
-      h("p", {}, "Free, no ads, no tracking. ", h("a", { href: "/privacy" }, "Privacy"))));
+      h("p", {}, "Free, no ads, no tracking. ", h("a", { href: "/privacy" }, "Privacy"), " · ",
+        h("a", { href: "https://github.com/youssef3698/happy-new-square", rel: "noopener" }, "Source code"))));
   if (focused && !sheet.open) root.querySelector(`[data-pos="${focused}"]`)?.focus({ preventScroll: true });
 }
 
