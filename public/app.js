@@ -155,12 +155,9 @@ async function send(action) {
   if (state.player) return api("POST", inGroup(`/card/${state.year}`), action);
   return oneTab(async () => {
     if (hasSaved()) {
-      const me = await api("GET", "/me"); // without a connection this stops here, and what you typed stays open
-      if (me.player) {
-        const groupId = pick(me.groups);
-        const board = await api("GET", `/board/${state.year}${groupId ? `?group=${groupId}` : ""}`, undefined, me.player);
-        connect(me);
-        setBoard(board);
+      const open = await savedElsewhere(); // without a connection this stops here, and what you typed stays open
+      if (open) {
+        open();
         throw new Error("This card was saved in another tab. Here’s the saved one. Make your change again.");
       }
     }
@@ -168,6 +165,15 @@ async function send(action) {
     writeShelf({ ...readShelf(), [state.year]: card });
     return { ...localBoard(state.year), scored };
   });
+}
+
+// Another tab saved this browser's card. Fetches all of it before anything on the page changes.
+async function savedElsewhere() {
+  const me = await api("GET", "/me");
+  if (!me.player) return null;
+  const groupId = pick(me.groups);
+  const board = await api("GET", `/board/${state.year}${groupId ? `?group=${groupId}` : ""}`, undefined, me.player);
+  return () => { connect(me); setBoard(board); };
 }
 
 // Tabs take turns with the card in this browser, so none of them changes it while another is saving it.
@@ -726,7 +732,12 @@ document.addEventListener("visibilitychange", () => {
   refresh();
 });
 // The same card in another tab
-addEventListener("storage", (e) => e.key === "cards" && !state.player && !sheet.open && state.board && (hasSaved() ? start() : load()));
+addEventListener("storage", async (e) => {
+  if (e.key !== "cards" || state.player || sheet.open || !state.board) return;
+  if (!hasSaved()) return load();
+  const open = await savedElsewhere().catch(() => null);
+  if (open && !sheet.open && !state.player) open(); // otherwise the next change finds out, see send()
+});
 
 const NOBODY = { player: null, groups: [], groupId: null };
 async function start() {

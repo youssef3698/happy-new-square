@@ -125,6 +125,8 @@ test("an edit from an older view is refused instead of replacing newer words", (
   const { card } = run(full(), edit("Newer"));
   assert.throws(() => run(card, edit("Older")), /now says “Newer”/);
   assert.throws(() => run(card, { type: "mark", pos: 0, done: true, was }), /now says “Newer”/);
+  const goal = { text: "Thing 0", target: 8, steps: [] };
+  assert.throws(() => run(full(), { type: "step", pos: 0, amount: 4, note: "x", was: goal }), /without a goal/);
   const noted = run(full(), { type: "step", pos: 0, note: "Keep" }).card;
   assert.throws(() => run(noted, edit("")), /with 1 update/);
   assert.equal(run(noted, edit("Reworded")).card.steps[0].length, 1);

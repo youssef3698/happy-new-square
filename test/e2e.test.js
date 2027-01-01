@@ -306,6 +306,25 @@ test("the same card in two tabs, a removed member, and a double line", async () 
   await button(offline, "Save").click();
   await offline.getByText("saved in another tab").waitFor();
 
+  // The page is about to switch by itself when an editor is opened
+  const saver = await device(PHONE);
+  await saver.goto(SITE);
+  await button(saver, "Fill it with ideas").click();
+  await saver.getByText("Card full.").waitFor();
+  const typer = await saver.context().newPage();
+  await typer.goto(SITE);
+  await typer.locator(".ticket").waitFor();
+  await typer.route("**/api/me", async (route) => { await new Promise((ok) => setTimeout(ok, 1500)); await route.continue(); });
+  const asked = typer.waitForRequest("**/api/me");
+  await button(saver, "Save my card").click();
+  await asked;
+  await square(typer, 3).click();
+  await button(typer, "Edit or set a goal").click();
+  await typer.locator("textarea").fill("Mid-sentence");
+  await typer.waitForTimeout(2500);
+  assert.equal(await typer.locator("textarea").inputValue(), "Mid-sentence");
+  await button(typer, "Close").click();
+
   // Two devices editing one square, and deleting a saved card next to a separate unsaved one
   const a = await device(PHONE);
   await a.goto(SITE);

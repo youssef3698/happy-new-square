@@ -152,14 +152,14 @@ export function play(before, action, { year, now = new Date(), random = Math.ran
   const same = (was, at, parts) => {
     const is = seen(card, at);
     rule(!was || parts.every((part) => String(was[part] ?? "") === String(is[part] ?? "")),
-      `This square was changed on another device or tab. It now says “${is.text || "nothing"}”${is.target ? `, up to ${is.target}` : ""}${is.steps.length ? `, with ${is.steps.length} ${is.steps.length === 1 ? "update" : "updates"}` : ""}. Close this and open it again.`);
+      `This square was changed on another device or tab. It now says “${is.text || "nothing"}”${is.target ? `, up to ${is.target}` : was?.target ? ", without a goal" : ""}${is.steps.length ? `, with ${is.steps.length} ${is.steps.length === 1 ? "update" : "updates"}` : ""}. Close this and open it again.`);
   };
   let scored = null;
   rule(stage !== "over", `The ${year} game is over.`);
   if (!["write", "shuffle"].includes(action.type)) {
     rule(stage === "open", `You can start crossing off on 1 January ${year}.`);
     rule(SPOTS.includes(pos), "No such square.");
-    same(action.was, pos, ["text"]);
+    same(action.was, pos, action.type === "step" ? ["text", "target"] : ["text"]);
     rule(card.text[pos], "Write something in that square first.");
   }
 
