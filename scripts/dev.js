@@ -1,18 +1,13 @@
-// Local server: the same API, static files and headers as production. Data lives in ./.data
-import { readFile } from "node:fs/promises";
-const { serve } = await import("@hono/node-server");
-const { serveStatic } = await import("@hono/node-server/serve-static");
-const { Hono } = await import("hono");
-const { app, ORIGIN } = await import("../lib/app.js");
-const { migrate } = await import("../lib/db.js");
+// Local server: the same code and limits as Cloudflare, no account needed. Data lives in DATA, or ./.wrangler
+import { execFileSync, spawn } from "node:child_process";
 
-await migrate();
-const { headers } = JSON.parse(await readFile("vercel.json", "utf8"));
-const root = new Hono();
-root.use(async (c, next) => {
-  await next();
-  for (const { key, value } of headers[0].headers) c.header(key, value);
+const port = process.env.PORT ?? "3000";
+const data = process.env.DATA ?? ".wrangler/state";
+const env = { ...process.env, CI: "1", WRANGLER_SEND_METRICS: "false", WRANGLER_HIDE_BANNER: "true" };
+const wrangler = (...args) => ["node_modules/wrangler/bin/wrangler.js", ...args, "--persist-to", data];
+execFileSync(process.execPath, wrangler("d1", "migrations", "apply", "DB", "--local"), { env, stdio: ["ignore", "ignore", "inherit"] });
+const server = spawn(process.execPath, wrangler("dev", "--port", port, "--var", `APP_ORIGIN:http://localhost:${port}`, "--var", "PEPPER:local"), {
+  env, stdio: ["ignore", "inherit", "inherit"],
 });
-root.route("/", app);
-root.use(serveStatic({ root: "./public" }));
-serve({ fetch: root.fetch, port: Number(process.env.PORT ?? 3000) }, () => console.log(`Open ${ORIGIN}`));
+for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => server.kill(signal));
+server.on("exit", (code) => process.exit(code ?? 0));

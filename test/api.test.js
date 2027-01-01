@@ -1,28 +1,27 @@
 // Talks to the API directly, without a browser.
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
+import { getPlatformProxy } from "wrangler";
 
 const YEAR = Math.max(2027, new Date().getFullYear());
 const ORIGIN = "http://localhost:3000";
-let app, q, purge, MAX_MEMBERS, dir;
+let app, q, purge, MAX_MEMBERS, dir, platform, env;
 
 before(async () => {
   dir = await mkdtemp(join(tmpdir(), "bingo-"));
-  Object.assign(process.env, { PGLITE_DIR: dir, DATABASE_URL: process.env.TEST_DATABASE_URL ?? "", APP_ORIGIN: ORIGIN, MAX_NEW_PLAYERS_PER_DAY: "150" });
-  const db = await import("../lib/db.js");
-  q = db.q;
-  await db.migrate();
+  Object.assign(process.env, { APP_ORIGIN: ORIGIN, MAX_NEW_PLAYERS_PER_DAY: "150", PEPPER: "test", CI: "1", WRANGLER_SEND_METRICS: "false" });
+  execFileSync(process.execPath, ["node_modules/wrangler/bin/wrangler.js", "d1", "migrations", "apply", "DB", "--local", "--persist-to", dir], { stdio: ["ignore", "ignore", "inherit"] });
+  platform = await getPlatformProxy({ persist: { path: join(dir, "v3") } });
+  env = platform.env;
+  q = async (text, params = []) => (await env.DB.prepare(text.replace(/\$(\d)/g, "?$1")).bind(...params).all()).results;
   ({ app, purge, MAX_MEMBERS } = await import("../lib/app.js"));
-  await q("delete from players");
-  await q("delete from groups");
-  await q("delete from limits");
 });
 after(async () => {
-  const conn = await (await import("../lib/db.js")).getDb();
-  await (conn.close ?? conn.end).call(conn);
+  await platform?.dispose();
   await rm(dir, { recursive: true, force: true });
 });
 
@@ -33,8 +32,8 @@ function visitor(ip = `10.0.0.${++net}`) {
   return async (method, path, data, headers = {}) => {
     const res = await app.request(`/api${path}`, {
       method, body: data && JSON.stringify(data),
-      headers: { origin: ORIGIN, "content-type": "application/json", "x-real-ip": ip, cookie, ...headers },
-    });
+      headers: { origin: ORIGIN, "content-type": "application/json", "cf-connecting-ip": ip, cookie, ...headers },
+    }, env);
     for (const line of res.headers.getSetCookie()) if (line.startsWith("key=")) cookie = line.split(";")[0];
     return { status: res.status, ...(await res.json()) };
   };
@@ -54,9 +53,8 @@ async function club(...names) {
 const fill = (v) => v("POST", `/card/${YEAR}`, { type: "write", squares: [...Array(25).keys()].filter((p) => p !== 12).map((pos) => ({ pos, text: `Thing ${pos}` })) });
 const cross = (v, ...spots) => spots.reduce((p, pos) => p.then(() => v("POST", `/card/${YEAR}`, { type: "mark", pos, done: true })), Promise.resolve());
 
-test("the Vercel entry point works, and other sites can't send changes", async () => {
-  const { POST } = await import("../api/index.js");
-  const send = (headers) => POST(new Request(`${ORIGIN}/api/signout`, { method: "POST", headers }));
+test("other sites can't send changes", async () => {
+  const send = (headers) => app.request("/api/signout", { method: "POST", headers }, env);
   assert.equal((await send({})).status, 403);
   assert.equal((await send({ origin: "https://evil.example" })).status, 403);
   assert.equal((await send({ origin: ORIGIN })).status, 200);
@@ -141,8 +139,8 @@ test("unused cards are forgotten after 400 days, old news after 60", async () =>
   const { group, people: [ana, ben] } = await club("Ana", "Ben");
   await fill(ben);
   await cross(ben, 0);
-  await q("update players set last_seen = current_date - 401 where id = $1", [ana.id]);
-  await q("update events set at = now() - interval '61 days' where player_id = $1", [ben.id]);
+  await q("update players set last_seen = date('now', '-401 days') where id = $1", [ana.id]);
+  await q("update events set at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-61 days')");
   await purge();
   assert.equal((await ana("GET", `/board/${YEAR}`)).status, 401);
   assert.equal((await ben("GET", "/me")).groups[0].organizer, true);
@@ -155,6 +153,32 @@ test("two devices changing one card at once both count", async () => {
   await fill(ana);
   await Promise.all([0, 1, 2].map((pos) => cross(ana, pos)));
   assert.equal((await ana("GET", `/board/${YEAR}`)).players[0].count, 3);
+});
+
+test("cheers are for other people's crossed-off squares, inside the group", async () => {
+  const { group, people: [ana, ben] } = await club("Ana", "Ben");
+  const other = await club("Cleo");
+  const cheer = (v, player, pos, on = true, g = group) => v("POST", `/cheers/${YEAR}?group=${g}`, { player, pos, on });
+  await fill(ana);
+  await cross(ana, 0, 1);
+  const seen = async () => (await ana("GET", `/board/${YEAR}?group=${group}`)).players[0].cheers;
+  assert.equal((await cheer(ben, ana.id, 0)).status, 200);
+  assert.equal((await cheer(ben, ana.id, 0)).status, 200, "twice counts once");
+  assert.equal((await cheer(ben, ana.id, 2)).status, 409);
+  assert.equal((await cheer(ana, ana.id, 0)).status, 404);
+  assert.equal((await cheer(other.people[0], ana.id, 0)).status, 404);
+  assert.equal((await cheer(other.people[0], ana.id, 0, true, other.group)).status, 404);
+  assert.deepEqual(await seen(), { 0: [ben.id] });
+  const { group: second } = await ana("POST", "/play", { start: "Second" });
+  assert.deepEqual((await ana("GET", `/board/${YEAR}?group=${second}`)).players[0].cheers, {}, "not shown to people who don't know Ben");
+  await cheer(ben, ana.id, 1);
+  await cheer(ben, ana.id, 1, false);
+  await ana("POST", `/card/${YEAR}`, { type: "mark", pos: 0, done: false });
+  await cross(ana, 0);
+  assert.deepEqual(await seen(), {});
+  await cheer(ben, ana.id, 0);
+  await ben("DELETE", "/me");
+  assert.deepEqual(await seen(), {});
 });
 
 test("bad input is refused", async () => {
@@ -171,9 +195,16 @@ test("bad input is refused", async () => {
 
 test("abuse limits: group size, groups each, changes, new cards per network and per day", async () => {
   const { group, code, people: [ana] } = await club("Ana");
-  await q(`insert into players (id, key_hash, name, ink) select gen_random_uuid(), 'k' || i, 'P' || i, 'red' from generate_series(1, $1::int) i`, [MAX_MEMBERS - 1]);
+  await q(`insert into players (id, key_hash, name, ink) with recursive s(i) as (select 1 union all select i + 1 from s where i < $1) select 'id' || i, 'k' || i, 'P' || i, 'red' from s`, [MAX_MEMBERS - 1]);
   await q(`insert into members (group_id, player_id) select $1, id from players where key_hash like 'k%'`, [group]);
   assert.equal((await visitor()("POST", "/play", { name: "Extra", join: code })).status, 409);
+
+  // Ten people racing for the last place: one gets in, and the others leave nothing behind.
+  await q("delete from players where id = 'id1'");
+  const before = (await q("select count(*) as n from players"))[0].n;
+  const race = await Promise.all(Array.from({ length: 10 }, () => visitor()("POST", "/play", { name: "Racer", join: code })));
+  assert.deepEqual(race.map((r) => r.status).sort(), [200, ...Array(9).fill(409)]);
+  assert.equal((await q("select count(*) as n from players"))[0].n, before + 1);
 
   for (let i = 0; i < 9; i++) assert.equal((await ana("POST", "/play", { start: `G${i}` })).status, 200);
   assert.equal((await ana("POST", "/play", { start: "G10" })).status, 409);

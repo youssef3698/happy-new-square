@@ -42,7 +42,7 @@ async function api(method, path, data) {
   }
   const json = await res.json().catch(() => ({}));
   if (res.status === 401 && state.player) disconnect();
-  if (!res.ok) throw new Error(json.error ?? "Something went wrong. Try again in a moment.");
+  if (!res.ok) throw new Error(json.error ?? (res.status === 429 ? "Saved cards and groups are so busy today that they’re resting. Nothing is lost. Try again tomorrow." : "Something went wrong. Try again in a moment."));
   return json;
 }
 
@@ -256,7 +256,8 @@ function ticket(p) {
     const sum = total(p.steps[pos]);
     const goal = p.target[pos];
     const updates = p.steps[pos]?.length ?? 0;
-    const status = done ? "" : goal ? `${sum}/${goal}` : updates ? `${updates} ${updates === 1 ? "note" : "notes"}` : "";
+    const claps = p.cheers?.[pos]?.length ?? 0;
+    const status = done ? (claps ? `👏 ${claps}` : "") : goal ? `${sum}/${goal}` : updates ? `${updates} ${updates === 1 ? "note" : "notes"}` : "";
     const size = text.length > 45 ? "s" : text.length > 22 ? "m" : "l";
     return h("button", {
       type: "button",
@@ -264,7 +265,7 @@ function ticket(p) {
       "data-size": size, "data-pos": pos,
       style: `--turn:${(pos * 47) % 360}deg;--fill:${goal && !done ? Math.min(100, (sum / goal) * 100) : 0}%`,
       disabled: !text && (!mine || over),
-      "aria-label": text ? `${text}${done ? ", crossed off" : status ? `, ${status}` : ""}` : `Empty square ${pos + 1}`,
+      "aria-label": text ? `${text}${done ? `, crossed off${claps ? `, ${claps} ${claps === 1 ? "cheer" : "cheers"}` : ""}` : status ? `, ${status}` : ""}` : `Empty square ${pos + 1}`,
       onclick: () => openSquare(p.id, pos),
     }, done && h("i", { class: "blot" }), h("span", {}, text || (mine && !over ? "+" : "")),
       status && h("small", {}, status));
@@ -379,8 +380,7 @@ function render() {
     h("footer", { class: "about" },
       h("p", {}, "Inspired by ", h("a", { href: "https://www.youtube.com/shorts/cy5NJ4cNy1M", rel: "noopener" }, "a YouTube short by magnify"),
         ". This is an independent project, not made or endorsed by the channel."),
-      h("p", {}, "Free, no ads, no tracking. ", h("a", { href: "/privacy.html" }, "Privacy"), " · ",
-        h("a", { href: "https://github.com/example/happy-new-square", rel: "noopener" }, "Source code"))));
+      h("p", {}, "Free, no ads, no tracking. ", h("a", { href: "/privacy" }, "Privacy"))));
   if (focused && !sheet.open) root.querySelector(`[data-pos="${focused}"]`)?.focus({ preventScroll: true });
 }
 
@@ -414,6 +414,8 @@ function openSquare(id, pos) {
   const sum = total(steps);
   const live = mine && open;
   const reached = goal && sum >= goal;
+  const fans = p.cheers?.[pos] ?? [];
+  const cheered = fans.includes(myId());
   const crossOff = (cls) => h("button", { class: cls, "data-ink": p.ink, onclick: act(() => mark(pos, true)) }, "Cross it off");
 
   openSheet(
@@ -423,6 +425,11 @@ function openSquare(id, pos) {
       h("p", {}, h("b", {}, sum), ` of ${goal}`),
       h("progress", { max: goal, value: Math.min(sum, goal), "aria-label": "Progress" })),
     doneAt ? h("p", {}, `Crossed off ${when(doneAt)}.`) : !live && !goal && !steps.length && h("p", {}, "Not crossed off yet."),
+    fans.length > 0 && h("p", {}, `👏 Cheered by ${fans.map((f) => (f === myId() ? "you" : nameOf(f))).join(", ")}`),
+    doneAt && !mine && h("button", { class: cheered ? "text" : "solid", onclick: act(async () => {
+      setBoard(await api("POST", inGroup(`/cheers/${state.year}`), { player: id, pos, on: !cheered }));
+      openSquare(id, pos);
+    }) }, cheered ? "Take back your cheer" : "👏 Cheer"),
     live && !doneAt && (reached || !goal) && crossOff("big"),
     live && !doneAt && !reached && h("form", { class: "log", onsubmit: act(async (e) => {
       setBoard(await move({ type: "step", pos, ...Object.fromEntries(new FormData(e.target)) }));
@@ -660,7 +667,7 @@ async function refresh() {
   const board = await api("GET", inGroup(`/board/${year}`)).catch(() => null);
   if (board && !sheet.open && state.year === year && state.groupId === groupId && JSON.stringify(board) !== JSON.stringify(state.board)) setBoard(board);
 }
-setInterval(refresh, 45000);
+setInterval(refresh, 120000);
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) return;
   touched = Date.now();

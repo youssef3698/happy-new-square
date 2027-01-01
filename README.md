@@ -11,7 +11,7 @@ Free, no ads, no accounts. Inspired by [a YouTube short by magnify](https://www.
 Needs Node 22 or newer.
 
     npm install
-    npm run dev     # http://localhost:3000, data in ./.data
+    npm run dev     # http://localhost:3000, on Cloudflare's own runtime, data in ./.wrangler
     npm test        # needs Chromium, CHROMIUM=/path/to/it if it's not /usr/bin/chromium
 
 ## How it works
@@ -24,6 +24,7 @@ The rules live in `public/game.js`. The browser runs them for cards on the devic
 
 - First finished line wins the bingo prize, first 24 of 24 wins the big one. Winners come from crossing times, so undoing a square can pass a prize on.
 - A line finished before joining a group counts from the moment of joining.
+- You can cheer for a square someone in your group crossed off. Undoing the square removes its cheers.
 - Crossed squares can't be reworded. Changing others after you've started is allowed, and shown to the group.
 - A square can count up to a goal and take dated notes. The layout is fixed once you've started.
 - Cards open for crossing off from 1 January to 3 January of the next year.
@@ -32,7 +33,7 @@ The rules live in `public/game.js`. The browser runs them for cards on the devic
 
 | Limit | |
 | --- | --- |
-| New saved cards | 60 an hour per network, 20,000 a day for the whole site (`MAX_NEW_PLAYERS_PER_DAY`) |
+| New saved cards | 60 an hour per network, 5,000 a day for the whole site (`MAX_NEW_PLAYERS_PER_DAY`) |
 | Changes to a card | 600 an hour |
 | Groups | 30 people each, 10 per person |
 | Unused cards | deleted after 400 days |
@@ -40,13 +41,14 @@ The rules live in `public/game.js`. The browser runs them for cards on the devic
 
 Network addresses are only used as a keyed hash that changes daily. "Delete all my data" removes a person's rows at once. Cleanup runs on the first visit of a saved player each day, so there is no cron job.
 
-## Host your own (Vercel and Postgres)
+## Host your own (Cloudflare, free plan)
 
-1. Replace `example.com` and `github.com/example` in `public/index.html`, `public/privacy.html` and `public/app.js`. `npm run launch-check` lists what's left, and a production deploy stops until it's done.
-2. Read `public/privacy.html` and make it true for you: your contact address, hosts and region.
-3. Set `DATABASE_URL` (pooled) and `APP_ORIGIN`, then run `vercel --prod`. Each deploy creates any missing tables.
+1. Run `npx wrangler login`, then `npx wrangler d1 create happy-new-square --jurisdiction eu`. Put the id it prints in `wrangler.jsonc`.
+2. Set `APP_ORIGIN` in `wrangler.jsonc` to your address and replace `example.com` in `public/index.html`. `npm run launch-check` lists what's left.
+3. Read `public/privacy.html` and make it true for you: your contact, host and region.
+4. Run `npm run deploy`, then `npx wrangler secret put PEPPER` with a long random value. It scrambles network addresses for the abuse limits. Saving cards fails until it's set.
 
-On another host, make sure your proxy sets `x-real-ip` itself. The abuse limits rely on it.
+The free plan allows 100,000 API calls and 100,000 written rows a day. A change to a card writes about 5 rows. Past that, saved cards and groups stop until midnight UTC, while cards kept in the browser carry on.
 
 ## Licence
 

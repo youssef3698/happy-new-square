@@ -1,5 +1,5 @@
 // Plays in a real browser. Needs Chromium: CHROMIUM=/path/to/chromium npm test
-// SHOTS=folder saves screenshots.
+// SHOTS=folder saves screenshots. SITE=https://... plays on a deployed site and leaves test players there.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -9,7 +9,7 @@ import { after, before, test } from "node:test";
 import { chromium } from "playwright-core";
 
 const PORT = 3123;
-const SITE = `http://localhost:${PORT}`;
+const SITE = process.env.SITE ?? `http://localhost:${PORT}`;
 const YEAR = Math.max(2027, new Date().getFullYear());
 const shots = process.env.SHOTS;
 const PHONE = { width: 375, height: 760 };
@@ -19,10 +19,13 @@ const pages = [];
 
 before(async () => {
   dir = await mkdtemp(join(tmpdir(), "bingo-"));
-  server = spawn(process.execPath, ["scripts/dev.js"], {
-    env: { ...process.env, DATABASE_URL: "", APP_ORIGIN: SITE, PORT, PGLITE_DIR: dir }, stdio: ["ignore", "pipe", "inherit"],
+  if (!process.env.SITE) server = spawn(process.execPath, ["scripts/dev.js"], {
+    env: { ...process.env, PORT, DATA: dir }, stdio: "ignore",
   });
-  await new Promise((ok) => server.stdout.once("data", ok));
+  while (!(await fetch(SITE).catch(() => null))?.ok) {
+    assert.equal(server?.exitCode ?? null, null, "the server stopped, try npm run dev");
+    await new Promise((ok) => setTimeout(ok, 200));
+  }
   browser = await chromium.launch({ executablePath: process.env.CHROMIUM ?? "/usr/bin/chromium" });
 });
 after(async () => {
@@ -98,6 +101,7 @@ test("playing alone never talks to the server", async () => {
   await button(sam, "Back to my card").click();
 
   await sam.reload();
+  await sam.locator(".ticket").waitFor();
   assert.equal(await sam.locator("button.cell.done").count(), 4, "the card survives a reload");
   await sam.waitForTimeout(shots ? 4000 : 0);
   await shot(sam, "phone-5-card");
@@ -129,6 +133,7 @@ test("playing alone never talks to the server", async () => {
   assert.equal(await sam.locator(".cell.empty").count(), 24);
   await laptop.goto(SITE);
   await laptop.reload();
+  await laptop.getByText("Tap a square to start").waitFor();
   assert.equal(await laptop.locator(".cell.empty").count(), 24);
 });
 
@@ -196,6 +201,15 @@ test("a group races for a prize", async () => {
   await shot(maya, "desktop-5-group");
   await leo.reload();
   await leo.locator(".prizes").waitFor();
+  await leo.locator(".mini", { hasText: "Maya" }).click();
+  await square(leo, 24).click();
+  await button(leo, "👏 Cheer").click();
+  await leo.getByText("Cheered by you").waitFor();
+  await shot(leo, "phone-12-cheer");
+  await button(leo, "Close").click();
+  assert.match(await square(leo, 24).innerText(), /👏 1/);
+  await maya.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await maya.locator('[data-pos="24"]', { hasText: "👏 1" }).waitFor();
   await leo.evaluate(() => document.querySelector(".prizes").scrollIntoView());
   await shot(leo, "phone-9-race");
   await button(leo, "Group").click();
@@ -207,6 +221,7 @@ test("a group races for a prize", async () => {
   await button(leo, "Start another group").click();
   await leo.getByLabel("Group name").fill("Just us two");
   await button(leo, "Start").click();
+  await leo.getByRole("heading", { name: "Invite people" }).waitFor();
   await button(leo, "Close").click();
   assert.equal(await leo.locator(".cell.empty").count(), 0);
   await button(leo, "Group").click();
@@ -220,9 +235,9 @@ test("a group races for a prize", async () => {
   await ines.goto(invite);
   await ines.getByText("doesn't work any more").waitFor();
 
-  await maya.goto(`${SITE}/privacy.html`);
+  await maya.goto(`${SITE}/privacy`);
   await shot(maya, "desktop-6-privacy");
-  await leo.goto(`${SITE}/privacy.html`);
+  await leo.goto(`${SITE}/privacy`);
   await shot(leo, "phone-11-privacy");
 });
 
