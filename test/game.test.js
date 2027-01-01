@@ -120,10 +120,15 @@ test("filling with ideas never replaces something written meanwhile", () => {
 });
 
 test("an edit from an older view is refused instead of replacing newer words", () => {
-  const was = { text: "Thing 0", target: null };
+  const was = { text: "Thing 0", target: null, steps: [] };
   const edit = (text) => ({ type: "write", squares: [{ pos: 0, text, target: "", was }] });
   const { card } = run(full(), edit("Newer"));
   assert.throws(() => run(card, edit("Older")), /now says “Newer”/);
+  assert.throws(() => run(card, { type: "mark", pos: 0, done: true, was }), /now says “Newer”/);
+  const noted = run(full(), { type: "step", pos: 0, note: "Keep" }).card;
+  assert.throws(() => run(noted, edit("")), /with 1 update/);
+  assert.equal(run(noted, edit("Reworded")).card.steps[0].length, 1);
+  assert.throws(() => run(run(full(), { type: "write", squares: [{ pos: 0, text: "Thing 0", target: 8 }] }).card, edit("Thing 0")), /up to 8/);
 });
 
 test("progress adds up, and emptying a square clears it", () => {

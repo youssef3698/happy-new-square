@@ -298,6 +298,13 @@ test("the same card in two tabs, a removed member, and a double line", async () 
   assert.equal(await offline.locator("textarea").inputValue(), "Still here");
   assert.equal(await offline.evaluate(() => localStorage.getItem("cards")), null);
   await offline.unroute("**/api/me");
+  await offline.route("**/api/board/**", (route) => route.abort());
+  await button(offline, "Save").click();
+  await offline.waitForTimeout(500);
+  assert.equal(await offline.locator("textarea").inputValue(), "Still here", "also when only the second call fails");
+  await offline.unroute("**/api/board/**");
+  await button(offline, "Save").click();
+  await offline.getByText("saved in another tab").waitFor();
 
   // Two devices editing one square, and deleting a saved card next to a separate unsaved one
   const a = await device(PHONE);
@@ -329,6 +336,15 @@ test("the same card in two tabs, a removed member, and a double line", async () 
   await b.getByText("It now says “Newer”").waitFor();
   await b.locator('[data-pos="0"]', { hasText: "Newer" }).waitFor();
   assert.equal(await b.locator("textarea").inputValue(), "Older");
+  await button(b, "Close").click();
+  // A note added on one device while the other empties the square
+  await rewrite(b, "");
+  await square(a, 0).click();
+  await a.getByLabel("How is it going?").fill("Half done");
+  await button(a, "Add a note").click();
+  await a.locator(".steps", { hasText: "Half done" }).waitFor();
+  await button(b, "Save").click();
+  await b.getByText("with 1 update").waitFor();
   await button(b, "Close").click();
   await button(b, "Menu").click();
   await button(b, "Delete all my data").click();

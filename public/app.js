@@ -1,6 +1,6 @@
 import {
   FIRST_YEAR, IDEAS, INKS, JOKER, MAX_NOTE, MAX_TARGET, MAX_TEXT, RuleError,
-  cleanCard, emptyCard, phase, play, progress, standing, suggestTarget, total,
+  cleanCard, emptyCard, phase, play, progress, seen, standing, suggestTarget, total,
 } from "./game.js";
 
 const root = document.getElementById("app");
@@ -30,12 +30,12 @@ function h(tag, props = {}, ...kids) {
 }
 
 let regrouping = false;
-async function api(method, path, data) {
+async function api(method, path, data, as = state.player) {
   let res;
   try {
     res = await fetch(`/api${path}`, {
       method,
-      headers: { "X-Player": state.player?.id ?? "", ...(data && { "Content-Type": "application/json" }) },
+      headers: { "X-Player": as?.id ?? "", ...(data && { "Content-Type": "application/json" }) },
       body: data ? JSON.stringify(data) : undefined,
     });
   } catch {
@@ -147,14 +147,20 @@ const inGroup = (path) => path + (state.groupId ? `?group=${state.groupId}` : ""
 const hasSaved = () => /(^|; )saved=1/.test(document.cookie);
 
 // Plays one action on your own card, here or on the server. Same rules either way.
-async function move(action) {
+const move = (action) => send(action).catch((err) => {
+  load().catch(() => {}); // the latest card, behind whatever is open
+  throw err;
+});
+async function send(action) {
   if (state.player) return api("POST", inGroup(`/card/${state.year}`), action);
   return oneTab(async () => {
     if (hasSaved()) {
       const me = await api("GET", "/me"); // without a connection this stops here, and what you typed stays open
       if (me.player) {
+        const groupId = pick(me.groups);
+        const board = await api("GET", `/board/${state.year}${groupId ? `?group=${groupId}` : ""}`, undefined, me.player);
         connect(me);
-        await load().catch(start);
+        setBoard(board);
         throw new Error("This card was saved in another tab. Here’s the saved one. Make your change again.");
       }
     }
@@ -180,12 +186,12 @@ async function load() {
   setBoard(state.player ? await api("GET", inGroup(`/board/${state.year}`)) : localBoard(state.year));
 }
 
+const pick = (groups, wanted = remembered()) => (groups.find((g) => g.id === wanted) ?? groups[0])?.id ?? null;
 function connect({ player: p, groups }, groupId) {
   if (p?.id !== state.player?.id) sheet.close(); // it was about another card
   state.player = p;
   state.groups = groups;
-  const wanted = groupId ?? remembered();
-  state.groupId = groups.find((g) => g.id === wanted)?.id ?? groups[0]?.id ?? null;
+  state.groupId = pick(groups, groupId);
   state.viewing = null;
   state.board = null;
   remember();
@@ -452,6 +458,7 @@ function openSquare(id, pos) {
   const open = state.board.phase === "open";
   if (mine && !p.done[pos] && state.board.phase !== "over" && (!p.text[pos] || !open)) return editSquare(pos);
 
+  const was = seen(p, pos);
   const doneAt = p.done[pos];
   const goal = p.target[pos];
   const steps = p.steps[pos] ?? [];
@@ -460,7 +467,7 @@ function openSquare(id, pos) {
   const reached = goal && sum >= goal;
   const fans = p.cheers?.[pos] ?? [];
   const cheered = fans.includes(myId());
-  const crossOff = (cls) => h("button", { class: cls, "data-ink": p.ink, onclick: act(() => mark(pos, true)) }, "Cross it off");
+  const crossOff = (cls) => h("button", { class: cls, "data-ink": p.ink, onclick: act(() => mark(pos, true, was)) }, "Cross it off");
 
   openSheet(
     !mine && h("p", { class: "kicker" }, `${p.name}’s square`),
@@ -476,7 +483,7 @@ function openSquare(id, pos) {
     }) }, cheered ? "Take back your cheer" : "👏 Cheer"),
     live && !doneAt && (reached || !goal) && crossOff("big"),
     live && !doneAt && !reached && h("form", { class: "log", onsubmit: act(async (e) => {
-      setBoard(await move({ type: "step", pos, ...Object.fromEntries(new FormData(e.target)) }));
+      setBoard(await move({ type: "step", pos, was, ...Object.fromEntries(new FormData(e.target)) }));
       openSquare(myId(), pos);
     }) },
       goal && h("label", {}, "Add", h("input", { name: "amount", type: "number", inputmode: "numeric", min: 1, max: MAX_TARGET, step: 1, value: 1, required: true })),
@@ -487,11 +494,11 @@ function openSquare(id, pos) {
         h("time", { datetime: s.at }, when(s.at)),
         h("span", {}, s.amount > 0 && h("b", {}, `+${s.amount} `), s.note),
         live && !doneAt && h("button", { class: "text", "aria-label": `Remove update from ${when(s.at)}`, onclick: act(async () => {
-          setBoard(await move({ type: "unstep", pos, id: s.id }));
+          setBoard(await move({ type: "unstep", pos, id: s.id, was }));
           openSquare(myId(), pos);
         }) }, "Remove")))),
     live && h("div", { class: "row" },
-      doneAt ? h("button", { onclick: act(() => mark(pos, false)) }, "Undo, not done yet")
+      doneAt ? h("button", { onclick: act(() => mark(pos, false, was)) }, "Undo, not done yet")
         : [h("button", { class: "text", onclick: () => editSquare(pos) }, goal ? "Edit square" : "Edit or set a goal"),
           goal && !reached && crossOff("text")]));
 }
@@ -500,6 +507,7 @@ function editSquare(pos) {
   const mine = () => player(myId());
   const text = mine().text[pos];
   const goal = mine().target[pos] ?? "";
+  const was = seen(mine(), pos);
   const input = h("textarea", { name: "text", rows: 3, maxlength: MAX_TEXT, value: text, "aria-labelledby": "sheet-title", placeholder: "Something you’d be proud to cross off", enterkeyhint: "done" });
   const target = h("input", { name: "target", type: "number", inputmode: "numeric", min: 2, max: MAX_TARGET, step: 1, value: goal, placeholder: "No goal" });
   const hint = h("button", { type: "button", onclick: () => { target.value = suggestTarget(input.value); offer(); } });
@@ -514,10 +522,7 @@ function editSquare(pos) {
   };
   const form = h("form", { onsubmit: act(async () => {
     if (input.value.trim() !== text || target.value !== String(goal))
-      setBoard(await move({ type: "write", squares: [{ pos, text: input.value, target: target.value, was: { text, target: goal || null } }] }).catch((err) => {
-        load().catch(() => {}); // show the latest behind what was typed
-        throw err;
-      }));
+      setBoard(await move({ type: "write", squares: [{ pos, text: input.value, target: target.value, was }] }));
     const next = text || !input.value.trim() ? undefined : nextEmpty();
     next === undefined ? sheet.close() : editSquare(next);
   }) },
@@ -542,9 +547,9 @@ function editSquare(pos) {
   if (!text) input.focus();
 }
 
-async function mark(pos, done) {
+async function mark(pos, done, was) {
   const hadLine = progress(player(myId()).done).lines.length > 0;
-  const board = await move({ type: "mark", pos, done });
+  const board = await move({ type: "mark", pos, done, was });
   sheet.close();
   state.stamped = done ? pos : null;
   setBoard(board);

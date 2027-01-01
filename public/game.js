@@ -135,6 +135,9 @@ export function cleanCard(raw, year, now = new Date()) {
   return card;
 }
 
+export const seen = (card, pos) =>
+  ({ text: card.text[pos], target: card.target[pos] ?? null, steps: (card.steps[pos] ?? []).map((s) => s.id) });
+
 // Applies one action to a card. Returns the new card, what to tell the group
 // about it, and whether it finished a line ("bingo") or the card ("full").
 export function play(before, action, { year, now = new Date(), random = Math.random }) {
@@ -144,17 +147,24 @@ export function play(before, action, { year, now = new Date(), random = Math.ran
   const stage = phase(year, now);
   const started = Object.keys(before.done).length > 0 || Object.keys(before.steps).length > 0;
   const { pos } = action;
+  // Every action on a square may carry `was`: the { text, target, steps } on the screen it came from.
+  // If the square changed since, the action was meant for something else. steps are update ids.
+  const same = (was, at, parts) => {
+    const is = seen(card, at);
+    rule(!was || parts.every((part) => String(was[part] ?? "") === String(is[part] ?? "")),
+      `This square was changed on another device or tab. It now says “${is.text || "nothing"}”${is.target ? `, up to ${is.target}` : ""}${is.steps.length ? `, with ${is.steps.length} ${is.steps.length === 1 ? "update" : "updates"}` : ""}. Close this and open it again.`);
+  };
   let scored = null;
   rule(stage !== "over", `The ${year} game is over.`);
   if (!["write", "shuffle"].includes(action.type)) {
     rule(stage === "open", `You can start crossing off on 1 January ${year}.`);
     rule(SPOTS.includes(pos), "No such square.");
+    same(action.was, pos, ["text"]);
     rule(card.text[pos], "Write something in that square first.");
   }
 
   switch (action.type) {
     // { squares: [{ pos, text, target?, was? }], fill? }. Leaving target out keeps it.
-    // was: the { text, target } the writer saw, so an older view can't replace newer words.
     // fill only touches squares that are empty now, whatever the page showed.
     case "write": {
       rule(Array.isArray(action.squares) && action.squares.length > 0 && action.squares.length <= 24, "Bad request");
@@ -162,9 +172,8 @@ export function play(before, action, { year, now = new Date(), random = Math.ran
         rule(SPOTS.includes(s?.pos), "No such square.");
         if (action.fill && card.text[s.pos]) continue;
         const old = { text: card.text[s.pos], target: card.target[s.pos] ?? null };
-        rule(!s.was || (s.was.text === old.text && (s.was.target ?? null) === old.target),
-          `This square was changed on another device or tab. It now says “${old.text || "nothing"}”. Close this and open it again to change it.`);
         const text = clean(s.text, MAX_TEXT);
+        same(s.was, s.pos, text ? ["text", "target"] : ["text", "target", "steps"]); // emptying deletes the updates too
         const target = !text ? null : s.target === undefined ? old.target
           : s.target === null || s.target === "" ? null : Number(s.target);
         rule(target === null || isTarget(target), `A goal is a whole number from 2 to ${MAX_TARGET}.`);
