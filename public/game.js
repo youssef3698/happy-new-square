@@ -91,6 +91,7 @@ export function phase(year, now = new Date()) {
 // ---------- cards ----------
 
 // text: 25 strings. target, done, steps: keyed by position, only where set.
+// last: the highest id an update has had, once there is one.
 export const emptyCard = () => ({ text: Array(25).fill(""), target: {}, done: {}, steps: {} });
 
 export class RuleError extends Error {}
@@ -120,7 +121,7 @@ export function cleanCard(raw, year, now = new Date()) {
       const at = time(s?.at);
       const amount = Number.isInteger(s?.amount) && s.amount >= 0 && s.amount <= MAX_TARGET ? s.amount : 0;
       const note = clean(s?.note, MAX_NOTE);
-      if (at && (amount || note) && id < MAX_STEPS) (card.steps[pos] ??= []).push({ id: ++id, amount, note, at });
+      if (at && (amount || note) && id < MAX_STEPS) (card.steps[pos] ??= []).push({ id: card.last = ++id, amount, note, at });
     }
   }
   return card;
@@ -191,7 +192,8 @@ export function play(before, action, { year, now = new Date(), random = Math.ran
       if (goal) rule(Number.isInteger(amount) && amount >= 1 && amount <= MAX_TARGET, "Add a whole number, 1 or more.");
       else rule(note, "Write a few words first.");
       rule(all.length < MAX_STEPS, "This card has no room for more updates. Remove an old one first.");
-      const id = Math.max(0, ...all.map((s) => s.id)) + 1;
+      // Never reused, so a late "remove" can't hit a newer update
+      const id = (card.last = Math.max(card.last ?? 0, ...all.map((s) => s.id)) + 1);
       (card.steps[pos] ??= []).push({ id, amount, note, at: now.toISOString() });
       tell("step", `“${card.text[pos]}”${goal ? ` ${total(card.steps[pos])}/${goal}` : ""}${note ? `: ${note}` : ""}`, id);
       break;

@@ -94,6 +94,12 @@ test("shuffling keeps every square with its goal", () => {
   assert.equal(mixed.target[mixed.text.indexOf("Read")], 12);
 });
 
+test("an update's id is never used again", () => {
+  const note = { type: "step", pos: 0, note: "x" };
+  const r = run(full(), note, note, { type: "unstep", pos: 0, id: 2 }, note);
+  assert.deepEqual(r.card.steps[0].map((s) => s.id), [1, 3]);
+});
+
 test("progress adds up, and emptying a square clears it", () => {
   const r = run(full(), { type: "write", squares: [{ pos: 0, text: "Read", target: "12" }] },
     { type: "step", pos: 0, amount: "3", note: "Dune" }, { type: "step", pos: 0, amount: 2 });

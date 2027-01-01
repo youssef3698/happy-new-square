@@ -39,8 +39,9 @@ const demo = { prizes: { bingo: "Picks the restaurant", full: "Picks the next tr
 }
 function demoPlay(id, action, when = new Date()) {
   const p = demo.players.find((x) => x.id === id);
-  const { card, events, scored } = play(p.card, action, { year: thisYear, now: when });
+  const { card, events, scored, dropped } = play(p.card, action, { year: thisYear, now: when });
   p.card = card;
+  demo.events = demo.events.filter((e) => e.user !== id || !dropped.includes(e.step));
   if (action.type === "mark" && !action.done) delete p.cheers[action.pos];
   for (const e of events) demo.events.unshift({ user: id, ...e, at: when.toISOString() });
   return scored;
@@ -80,6 +81,7 @@ app = cut(app, "import {", "const root", "");
 app = cut(app, "async function api(", "let toastTimer;", sample);
 app = swap(app, `h("button", { onclick: openMenu }, b.group ? "Group" : "Menu")`, "null");
 app = swap(app, `root.replaceChildren(\n    h("header", { class: "top" }`, `root.replaceChildren(\n    demoBar(),\n    h("header", { class: "top" }`);
+app = swap(app, "          keepPanel(),\n", "");
 app = swap(app, "[!blank && keepPanel(), invitePanel()]", `[h("section", { class: "panel" },
           h("h2", {}, "Make it a race"),
           h("p", {}, "On the real site you send an invite link to family or friends. You see each other’s cards, and the first bingo wins a prize you pick."),

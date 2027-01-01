@@ -54,7 +54,7 @@ Network addresses are only used as a keyed hash that changes daily. "Delete all 
 3. Read `public/privacy.html` and make it true for you: your contact, host and region.
 4. Run `npm run deploy`, then `npx wrangler secret put PEPPER` with a long random value. It scrambles network addresses for the abuse limits. Saving cards fails until it's set.
 
-The free plan allows 100,000 API calls and 100,000 written rows a day. A change to a card writes about 5 rows. It also allows 5 million read rows a day, and a look at a full group of 30 reads up to about 1,600. Past any of these, saved cards and groups stop until midnight UTC, while cards kept in the browser carry on.
+The free plan allows 100,000 API calls and 100,000 written rows a day. A change to a card writes about 5 rows. It also allows 5 million read rows a day, and a look at a full, busy group of 30 reads about 1,500. Past any of these, saved cards and groups stop until midnight UTC, while cards kept in the browser carry on.
 
 ## Licence
 

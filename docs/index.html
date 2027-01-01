@@ -337,6 +337,7 @@ function phase(year, now = new Date()) {
 // ---------- cards ----------
 
 // text: 25 strings. target, done, steps: keyed by position, only where set.
+// last: the highest id an update has had, once there is one.
 const emptyCard = () => ({ text: Array(25).fill(""), target: {}, done: {}, steps: {} });
 
 class RuleError extends Error {}
@@ -366,7 +367,7 @@ function cleanCard(raw, year, now = new Date()) {
       const at = time(s?.at);
       const amount = Number.isInteger(s?.amount) && s.amount >= 0 && s.amount <= MAX_TARGET ? s.amount : 0;
       const note = clean(s?.note, MAX_NOTE);
-      if (at && (amount || note) && id < MAX_STEPS) (card.steps[pos] ??= []).push({ id: ++id, amount, note, at });
+      if (at && (amount || note) && id < MAX_STEPS) (card.steps[pos] ??= []).push({ id: card.last = ++id, amount, note, at });
     }
   }
   return card;
@@ -437,7 +438,8 @@ function play(before, action, { year, now = new Date(), random = Math.random }) 
       if (goal) rule(Number.isInteger(amount) && amount >= 1 && amount <= MAX_TARGET, "Add a whole number, 1 or more.");
       else rule(note, "Write a few words first.");
       rule(all.length < MAX_STEPS, "This card has no room for more updates. Remove an old one first.");
-      const id = Math.max(0, ...all.map((s) => s.id)) + 1;
+      // Never reused, so a late "remove" can't hit a newer update
+      const id = (card.last = Math.max(card.last ?? 0, ...all.map((s) => s.id)) + 1);
       (card.steps[pos] ??= []).push({ id, amount, note, at: now.toISOString() });
       tell("step", `“${card.text[pos]}”${goal ? ` ${total(card.steps[pos])}/${goal}` : ""}${note ? `: ${note}` : ""}`, id);
       break;
@@ -497,6 +499,7 @@ function h(tag, props = {}, ...kids) {
   return el;
 }
 
+let regrouping = false;
 
 // ---------- demo: a made-up group, kept in memory ----------
 const TEXTS = ["Swim in the sea", "Host a dinner", "Learn a card trick", "See Grandma every month", "Run 5 km",
@@ -520,8 +523,9 @@ const demo = { prizes: { bingo: "Picks the restaurant", full: "Picks the next tr
 }
 function demoPlay(id, action, when = new Date()) {
   const p = demo.players.find((x) => x.id === id);
-  const { card, events, scored } = play(p.card, action, { year: thisYear, now: when });
+  const { card, events, scored, dropped } = play(p.card, action, { year: thisYear, now: when });
   p.card = card;
+  demo.events = demo.events.filter((e) => e.user !== id || !dropped.includes(e.step));
   if (action.type === "mark" && !action.done) delete p.cheers[action.pos];
   for (const e of events) demo.events.unshift({ user: id, ...e, at: when.toISOString() });
   return scored;
@@ -606,7 +610,7 @@ async function copy(url, message) {
 }
 async function share(url, text) {
   if (navigator.share && matchMedia("(pointer: coarse)").matches) {
-    await navigator.share({ url, text }).catch((e) => { if (e.name !== "AbortError") throw e; });
+    await navigator.share({ url, text }).catch((e) => e.name !== "AbortError" && copy(url, "Link copied. Paste it in a message."));
   } else {
     await copy(url, "Link copied. Paste it in a message.");
   }
@@ -650,14 +654,28 @@ const hasSaved = () => /(^|; )saved=1/.test(document.cookie);
 
 // Plays one action on your own card, here or on the server. Same rules either way.
 async function move(action) {
-  if (!state.player && hasSaved()) {
-    await start();
-    if (state.player) throw new Error("This card was saved in another tab. Here’s the saved one. Make your change again.");
-  }
   if (state.player) return api("POST", inGroup(`/card/${state.year}`), action);
-  const { card, scored } = play(localCard(state.year), action, { year: state.year });
-  writeShelf({ ...readShelf(), [state.year]: card });
-  return { ...localBoard(state.year), scored };
+  return oneTab(async () => {
+    if (hasSaved()) {
+      await start();
+      if (state.player) throw new Error("This card was saved in another tab. Here’s the saved one. Make your change again.");
+    }
+    const { card, scored } = play(localCard(state.year), action, { year: state.year });
+    writeShelf({ ...readShelf(), [state.year]: card });
+    return { ...localBoard(state.year), scored };
+  });
+}
+
+// Tabs take turns with the card in this browser, so none of them changes it while another is saving it.
+async function oneTab(fn) {
+  let ran = false;
+  const once = () => { ran = true; return fn(); };
+  try {
+    return await navigator.locks.request("cards", once);
+  } catch (err) {
+    if (ran) throw err;
+    return fn(); // no locks in this browser
+  }
 }
 
 async function load() {
@@ -665,6 +683,7 @@ async function load() {
 }
 
 function connect({ player: p, groups }, groupId) {
+  if (p?.id !== state.player?.id) sheet.close(); // it was about another card
   state.player = p;
   state.groups = groups;
   const wanted = groupId ?? remembered();
@@ -687,9 +706,11 @@ function remember() {
 
 // Saves the card, starts a group or joins one.
 async function enter(data) {
-  const fresh = !state.player;
-  const me = await api("POST", "/play", { ...data, ...(fresh ? { cards: readShelf() } : {}) });
-  if (fresh) clearShelf(); // it lives on the server now
+  const me = state.player ? await api("POST", "/play", data) : await oneTab(async () => {
+    const saved = await api("POST", "/play", { ...data, cards: readShelf() });
+    clearShelf(); // it lives on the server now
+    return saved;
+  });
   connect(me, me.group);
   history.replaceState(null, "", "/");
   await load();
@@ -899,7 +920,6 @@ function render() {
             h("h2", {}, "Nobody else yet"),
             h("p", {}, "Send the invite link to start the race."),
             h("button", { class: "solid", onclick: act(openInvite) }, "Invite people")),
-          keepPanel(),
           b.events.length > 0 && h("section", { class: "feed" }, h("h2", {}, "Lately"), h("ul", {}, b.events.map(story))),
         ] : [h("section", { class: "panel" },
           h("h2", {}, "Make it a race"),
@@ -961,7 +981,7 @@ function openSquare(id, pos) {
     live && !doneAt && (reached || !goal) && crossOff("big"),
     live && !doneAt && !reached && h("form", { class: "log", onsubmit: act(async (e) => {
       setBoard(await move({ type: "step", pos, ...Object.fromEntries(new FormData(e.target)) }));
-      openSquare(id, pos);
+      openSquare(myId(), pos);
     }) },
       goal && h("label", {}, "Add", h("input", { name: "amount", type: "number", inputmode: "numeric", min: 1, max: MAX_TARGET, step: 1, value: 1, required: true })),
       h("label", {}, goal ? "Note (optional)" : "How is it going?", h("input", { name: "note", maxlength: MAX_NOTE, required: !goal, autocomplete: "off", enterkeyhint: "done" })),
@@ -972,7 +992,7 @@ function openSquare(id, pos) {
         h("span", {}, s.amount > 0 && h("b", {}, `+${s.amount} `), s.note),
         live && !doneAt && h("button", { class: "text", "aria-label": `Remove update from ${when(s.at)}`, onclick: act(async () => {
           setBoard(await move({ type: "unstep", pos, id: s.id }));
-          openSquare(id, pos);
+          openSquare(myId(), pos);
         }) }, "Remove")))),
     live && h("div", { class: "row" },
       doneAt ? h("button", { onclick: act(() => mark(pos, false)) }, "Undo, not done yet")

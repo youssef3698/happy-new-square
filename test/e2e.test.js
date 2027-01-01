@@ -73,13 +73,17 @@ test("playing alone never talks to the server", async () => {
   await button(sam, "Use 12").click();
   await shot(sam, "phone-2-write");
   await button(sam, "Save and next").click();
+  await sam.locator("textarea:placeholder-shown").waitFor(); // the next square
   await sam.locator("textarea").fill("Swim in the sea");
   await button(sam, "Save and next").click();
+  await sam.locator("textarea:placeholder-shown").waitFor(); // the next square
   await button(sam, "Close").click();
   await button(sam, "Fill the rest").click();
+  await sam.getByText("Card full.").waitFor();
   assert.equal(await sam.locator(".cell.empty").count(), 0);
   assert.match(await square(sam, 1).innerText(), /Swim in the sea/);
   await button(sam, "Shuffle").click();
+  await sam.waitForTimeout(100);
   const texts = await sam.locator(".cell span").allInnerTexts();
   assert.equal(new Set(texts).size, 25);
 
@@ -164,6 +168,7 @@ test("a group races for a prize", async () => {
   const leo = await device(PHONE);
   await leo.goto(SITE);
   await button(leo, "Fill it with ideas").click();
+  await leo.getByText("Card full.").waitFor();
   await leo.goto(invite);
   await leo.getByRole("heading", { name: "Join The Friday crew" }).waitFor();
   await leo.getByText("comes with you").waitFor();
@@ -245,6 +250,7 @@ test("the same card in two tabs, a removed member, and a double line", async () 
   const one = await device(PHONE);
   await one.goto(SITE);
   await button(one, "Fill it with ideas").click();
+  await one.getByText("Card full.").waitFor();
   const two = await one.context().newPage();
   await two.goto(SITE);
   await two.locator(".ticket").waitFor();
@@ -255,8 +261,38 @@ test("the same card in two tabs, a removed member, and a double line", async () 
   await button(two, "Cross it off").click();
   await two.getByText("saved in another tab").waitFor();
   assert.equal(await two.locator(".cell.empty").count(), 0);
-  await button(two, "Close").click().catch(() => {});
+  assert.equal(await two.locator("dialog[open]").count(), 0, "the sheet was about the unsaved card");
   await crossOff(two, 0);
+
+  // An edit made while another tab is saving waits for its turn instead of vanishing
+  const slow = await device(PHONE);
+  await slow.goto(SITE);
+  await button(slow, "Fill it with ideas").click();
+  await slow.getByText("Card full.").waitFor();
+  const edit = await slow.context().newPage();
+  await edit.goto(SITE);
+  await square(edit, 3).click();
+  await button(edit, "Edit or set a goal").click();
+  await edit.locator("textarea").fill("Typed meanwhile");
+  await slow.route("**/api/play", async (route) => { await new Promise((ok) => setTimeout(ok, 1500)); await route.continue(); });
+  await button(slow, "Save my card").click();
+  await slow.waitForTimeout(300);
+  await button(edit, "Save").click();
+  await edit.getByText("saved in another tab").waitFor();
+
+  // A clock years ahead must not send the page in circles
+  const future = await device(PHONE);
+  await future.goto(SITE);
+  await button(future, "Start a group").click();
+  await future.getByLabel("Group name").fill("Later");
+  await future.getByLabel("Your nickname").fill("Fay");
+  await button(future, "Start").click();
+  await future.getByRole("heading", { name: "Invite people" }).waitFor();
+  await future.clock.setFixedTime(new Date(`${YEAR + 3}-06-01`));
+  future.calls.length = 0;
+  await future.reload();
+  await future.waitForTimeout(2000);
+  assert.ok(future.calls.length < 8, `${future.calls.length} calls`);
 
   // First bingo with two lines at once
   const host = await device(DESKTOP);
@@ -279,10 +315,11 @@ test("the same card in two tabs, a removed member, and a double line", async () 
   await button(host, "Back to my card").click();
 
   // Removed while the page is open: back to your own card
+  await button(one, "Group").click(); // its menu stays open meanwhile
   await button(host, "Group").click();
   await button(host, "Remove Omar").click();
   await host.locator(".people li", { hasText: "Omar" }).waitFor({ state: "detached" });
-  await one.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await button(one, "Leave this group").click();
   await one.locator(".prizes").waitFor({ state: "detached" });
   await crossOff(one, 7);
 });

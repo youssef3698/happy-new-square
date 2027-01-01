@@ -198,6 +198,9 @@ test("a tab that still shows another card can't change or read the one opened si
   assert.equal((await ana("GET", "/me/link", undefined, stale)).status, 409);
   assert.equal((await ana("POST", "/play", { cards: { [YEAR]: { text: ["Draft"] } } }, { "x-player": "" })).status, 409, "a draft isn't dropped silently");
   assert.equal((await ben("GET", `/board/${YEAR}`)).status, 200);
+  await q("update players set key_hash = 'replaced' where id = $1", [ana.id]);
+  const out = await app.request(`/api/board/${YEAR}`, { headers: { cookie: "key=old; saved=1", "x-player": ana.id } }, env);
+  assert.match(out.headers.getSetCookie().join(), /saved=;/);
   const gone = visitor();
   assert.equal((await gone("POST", "/play", { start: "G", name: "A" }, { "x-player": ana.id })).status, 401);
   assert.equal((await gone("POST", `/cheers/${YEAR}?group=${crypto.randomUUID()}`, { player: ana.id, pos: 0, on: true })).status, 401);
@@ -236,6 +239,8 @@ test("looking at a full, busy group stays cheap, and so does coming back", async
   const fans = JSON.stringify(Object.fromEntries([...Array(29).keys()].map((i) => [`full${i + 1}`, [0, 1, 2, 3, 4]])));
   await q(`insert into cards (player_id, year, card, cheers) select id, ${YEAR}, '{"text":[],"done":{},"target":{},"steps":{}}', ?1 from players where id like 'full%'`, [fans]);
   await q(`insert into events (player_id, year, kind) with recursive s(i) as (select 1 union all select i + 1 from s where i < 100) select p.id, ${YEAR}, 'cross' from s, players p where p.id like 'full%'`);
+  const { group: elsewhere } = await ana("POST", "/play", { start: "Elsewhere" });
+  await q(`insert into events (player_id, group_id, year, kind) with recursive s(i) as (select 1 union all select i + 1 from s where i < 100) select p.id, ?1, ${YEAR}, 'prizes' from s, players p where p.id like 'full%'`, [elsewhere]);
   await ana("GET", "/me");
   const used = { rows_read: 0, rows_written: 0 };
   const add = (r) => { for (const k in used) used[k] += r.meta[k]; return r; };
@@ -248,6 +253,42 @@ test("looking at a full, busy group stays cheap, and so does coming back", async
   await ana("GET", "/me");
   assert.equal(used.rows_written, 0);
   env = { ...env, DB: real };
+});
+
+test("someone who just left can't cheer, and keeps cheers only where they still share a group", async () => {
+  const { group, people: [ana, ben] } = await club("Ana", "Ben");
+  await fill(ana);
+  await cross(ana, 0);
+  const second = (await ana("POST", "/play", { start: "Second" })).group;
+  await ben("POST", "/play", { join: await codeOf(ana, second) });
+  const cheer = () => ben("POST", `/cheers/${YEAR}?group=${group}`, { player: ana.id, pos: 0, on: true });
+  const cheers = async (g) => (await ana("GET", `/board/${YEAR}?group=${g}`)).players[0].cheers;
+  await cheer();
+  await ben("DELETE", `/groups/${second}/members/${ben.id}`);
+  assert.deepEqual(await cheers(group), { 0: [ben.id] });
+  await ben("POST", `/cheers/${YEAR}?group=${group}`, { player: ana.id, pos: 0, on: false });
+  // Ben is removed between the checks and the write
+  const real = env.DB;
+  env = { ...env, DB: { prepare: (t) => real.prepare(t), batch: async (list) => {
+    await real.prepare("delete from members where group_id = ?1 and player_id = ?2").bind(group, ben.id).run();
+    return real.batch(list);
+  } } };
+  assert.equal((await cheer()).status, 404);
+  env = { ...env, DB: real };
+  assert.equal((await q("select cheers from cards where player_id = $1", [ana.id]))[0].cheers, "{}");
+});
+
+test("joining twice at once is fine", async () => {
+  const { code } = await club("Ana");
+  const { people: [ben] } = await club("Ben");
+  const both = await Promise.all([1, 2].map(() => ben("POST", "/play", { join: code })));
+  assert.deepEqual(both.map((r) => r.status), [200, 200]);
+});
+
+test("a wrong invite link doesn't use up the day's new cards", async () => {
+  const before = await q("select n from limits where key like 'newPlayer:all%'");
+  assert.equal((await visitor()("POST", "/play", { name: "A", join: "nope" })).status, 404);
+  assert.deepEqual(await q("select n from limits where key like 'newPlayer:all%'"), before);
 });
 
 test("bad input is refused", async () => {
