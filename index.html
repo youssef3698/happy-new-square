@@ -506,18 +506,20 @@ const demo = { prizes: { bingo: "Picks the restaurant", full: "Picks the next tr
 {
   const span = Math.max(3600e3, Math.min(3 * 86400e3, Date.now() - new Date(thisYear, 0, 1)));
   const at = (part) => new Date(Date.now() - span * (1 - part));
-  const add = (id, name, ink, text, target) => demo.players.push({ id, name, ink, organizer: id === "maya", joinedAt: at(0).toISOString(), card: { ...emptyCard(), text, target } });
+  const add = (id, name, ink, text, target) => demo.players.push({ id, name, ink, organizer: id === "maya", cheers: {}, joinedAt: at(0).toISOString(), card: { ...emptyCard(), text, target } });
   add("maya", "Maya", "blue", TEXTS, { 3: 12, 13: 12 });
   add("leo", "Leo", "green", mixed(5), {});
   add("ines", "Ines", "pink", mixed(7), {});
   const moves = [["leo", 5], ["ines", 2], ["maya", 0], ["leo", 6], ["maya", 6], ["leo", 8], ["ines", 7], ["maya", 18], ["ines", 15], ["leo", 21]];
   moves.forEach(([id, pos], i) => demoPlay(id, { type: "mark", pos, done: true }, at((i + 1) / 12)));
+  demo.players[0].cheers = { 6: ["leo", "ines"] };
   demoPlay("maya", { type: "step", pos: 13, amount: 6, note: "Halfway there" }, at(11 / 12));
 }
 function demoPlay(id, action, when = new Date()) {
   const p = demo.players.find((x) => x.id === id);
   const { card, events, scored } = play(p.card, action, { year: thisYear, now: when });
   p.card = card;
+  if (action.type === "mark" && !action.done) delete p.cheers[action.pos];
   for (const e of events) demo.events.unshift({ user: id, ...e, at: when.toISOString() });
   return scored;
 }
@@ -528,6 +530,10 @@ function demoBoard() {
 }
 async function api(method, path, data) {
   if (path.startsWith("/card/")) { const scored = demoPlay("maya", data); return { ...demoBoard(), scored }; }
+  if (path.startsWith("/cheers/")) {
+    demo.players.find((p) => p.id === data.player).cheers[data.pos] = data.on ? ["maya"] : [];
+    return demoBoard();
+  }
   if (path.startsWith("/board/")) return demoBoard();
   if (path.includes("/prizes/")) { demo.prizes = { bingo: data.bingo.trim(), full: data.full.trim() }; return demoBoard(); }
   throw new Error("This part needs the full version.");
@@ -543,6 +549,7 @@ const demoBar = () => h("div", { class: "demo" },
   h("p", {}, h("b", {}, "Demo. "), state.groupId
     ? "You’re playing as Maya in a made-up group." + (state.board.winners.bingo ? "" : " Cross off “Climb something tall” to win.")
     : "This card is yours to fill in. It stays in this browser."),
+  h("a", { href: "https://happy-new-square.youssef3698.workers.dev/" }, "Play for real"),
   h("button", { onclick: act(() => show(!state.groupId)) }, state.groupId ? "Try an empty card" : "See the group"));
 let toastTimer;
 function toast(message) {
@@ -754,7 +761,8 @@ function ticket(p) {
     const sum = total(p.steps[pos]);
     const goal = p.target[pos];
     const updates = p.steps[pos]?.length ?? 0;
-    const status = done ? "" : goal ? `${sum}/${goal}` : updates ? `${updates} ${updates === 1 ? "note" : "notes"}` : "";
+    const claps = p.cheers?.[pos]?.length ?? 0;
+    const status = done ? (claps ? `👏 ${claps}` : "") : goal ? `${sum}/${goal}` : updates ? `${updates} ${updates === 1 ? "note" : "notes"}` : "";
     const size = text.length > 45 ? "s" : text.length > 22 ? "m" : "l";
     return h("button", {
       type: "button",
@@ -762,7 +770,7 @@ function ticket(p) {
       "data-size": size, "data-pos": pos,
       style: `--turn:${(pos * 47) % 360}deg;--fill:${goal && !done ? Math.min(100, (sum / goal) * 100) : 0}%`,
       disabled: !text && (!mine || over),
-      "aria-label": text ? `${text}${done ? ", crossed off" : status ? `, ${status}` : ""}` : `Empty square ${pos + 1}`,
+      "aria-label": text ? `${text}${done ? `, crossed off${claps ? `, ${claps} ${claps === 1 ? "cheer" : "cheers"}` : ""}` : status ? `, ${status}` : ""}` : `Empty square ${pos + 1}`,
       onclick: () => openSquare(p.id, pos),
     }, done && h("i", { class: "blot" }), h("span", {}, text || (mine && !over ? "+" : "")),
       status && h("small", {}, status));
@@ -876,7 +884,7 @@ function render() {
           b.events.length > 0 && h("section", { class: "feed" }, h("h2", {}, "Lately"), h("ul", {}, b.events.map(story))),
         ] : [h("section", { class: "panel" },
           h("h2", {}, "Make it a race"),
-          h("p", {}, "In the full version you send a private link to family or friends. You see each other’s cards, and the first bingo wins a prize you pick."),
+          h("p", {}, "On the real site you send a private link to family or friends. You see each other’s cards, and the first bingo wins a prize you pick."),
           h("button", { class: "solid", onclick: act(() => show(true)) }, "See a group"))])),
     h("footer", { class: "about" },
       h("p", {}, "Inspired by ", h("a", { href: "https://www.youtube.com/shorts/cy5NJ4cNy1M", rel: "noopener" }, "a YouTube short by magnify"),
@@ -915,6 +923,8 @@ function openSquare(id, pos) {
   const sum = total(steps);
   const live = mine && open;
   const reached = goal && sum >= goal;
+  const fans = p.cheers?.[pos] ?? [];
+  const cheered = fans.includes(myId());
   const crossOff = (cls) => h("button", { class: cls, "data-ink": p.ink, onclick: act(() => mark(pos, true)) }, "Cross it off");
 
   openSheet(
@@ -924,6 +934,11 @@ function openSquare(id, pos) {
       h("p", {}, h("b", {}, sum), ` of ${goal}`),
       h("progress", { max: goal, value: Math.min(sum, goal), "aria-label": "Progress" })),
     doneAt ? h("p", {}, `Crossed off ${when(doneAt)}.`) : !live && !goal && !steps.length && h("p", {}, "Not crossed off yet."),
+    fans.length > 0 && h("p", {}, `👏 Cheered by ${fans.map((f) => (f === myId() ? "you" : nameOf(f))).join(", ")}`),
+    doneAt && !mine && h("button", { class: cheered ? "text" : "solid", onclick: act(async () => {
+      setBoard(await api("POST", inGroup(`/cheers/${state.year}`), { player: id, pos, on: !cheered }));
+      openSquare(id, pos);
+    }) }, cheered ? "Take back your cheer" : "👏 Cheer"),
     live && !doneAt && (reached || !goal) && crossOff("big"),
     live && !doneAt && !reached && h("form", { class: "log", onsubmit: act(async (e) => {
       setBoard(await move({ type: "step", pos, ...Object.fromEntries(new FormData(e.target)) }));
