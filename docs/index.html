@@ -353,7 +353,9 @@ function cleanCard(raw, year, now = new Date()) {
     const t = Date.parse(value);
     return Number.isNaN(t) ? null : new Date(Math.max(opens(year), Math.min(t, now, closes(year)))).toISOString();
   };
-  let id = 0;
+  const isId = (n) => Number.isInteger(n) && n > 0 && n < 1e6;
+  const used = new Set();
+  let last = isId(raw?.last) ? raw.last : 0;
   for (const pos of SPOTS) {
     const text = clean(raw?.text?.[pos], MAX_TEXT);
     if (!text) continue;
@@ -367,9 +369,15 @@ function cleanCard(raw, year, now = new Date()) {
       const at = time(s?.at);
       const amount = Number.isInteger(s?.amount) && s.amount >= 0 && s.amount <= MAX_TARGET ? s.amount : 0;
       const note = clean(s?.note, MAX_NOTE);
-      if (at && (amount || note) && id < MAX_STEPS) (card.steps[pos] ??= []).push({ id: card.last = ++id, amount, note, at });
+      if (at && (amount || note) && used.size < MAX_STEPS) {
+        const id = isId(s.id) && !used.has(s.id) ? s.id : Math.max(last, ...used) + 1;
+        used.add(id);
+        (card.steps[pos] ??= []).push({ id, amount, note, at });
+      }
     }
   }
+  last = Math.max(last, ...used);
+  if (last) card.last = last;
   return card;
 }
 
@@ -391,12 +399,17 @@ function play(before, action, { year, now = new Date(), random = Math.random }) 
   }
 
   switch (action.type) {
-    // { squares: [{ pos, text, target? }] }. Leaving target out keeps it.
+    // { squares: [{ pos, text, target?, was? }], fill? }. Leaving target out keeps it.
+    // was: the { text, target } the writer saw, so an older view can't replace newer words.
+    // fill only touches squares that are empty now, whatever the page showed.
     case "write": {
       rule(Array.isArray(action.squares) && action.squares.length > 0 && action.squares.length <= 24, "Bad request");
       for (const s of action.squares) {
         rule(SPOTS.includes(s?.pos), "No such square.");
+        if (action.fill && card.text[s.pos]) continue;
         const old = { text: card.text[s.pos], target: card.target[s.pos] ?? null };
+        rule(!s.was || (s.was.text === old.text && (s.was.target ?? null) === old.target),
+          `This square was changed on another device or tab. It now says “${old.text || "nothing"}”. Close this and open it again to change it.`);
         const text = clean(s.text, MAX_TEXT);
         const target = !text ? null : s.target === undefined ? old.target
           : s.target === null || s.target === "" ? null : Number(s.target);
@@ -657,8 +670,12 @@ async function move(action) {
   if (state.player) return api("POST", inGroup(`/card/${state.year}`), action);
   return oneTab(async () => {
     if (hasSaved()) {
-      await start();
-      if (state.player) throw new Error("This card was saved in another tab. Here’s the saved one. Make your change again.");
+      const me = await api("GET", "/me"); // without a connection this stops here, and what you typed stays open
+      if (me.player) {
+        connect(me);
+        await load().catch(start);
+        throw new Error("This card was saved in another tab. Here’s the saved one. Make your change again.");
+      }
     }
     const { card, scored } = play(localCard(state.year), action, { year: state.year });
     writeShelf({ ...readShelf(), [state.year]: card });
@@ -839,7 +856,7 @@ async function fillWithIdeas() {
     const [idea] = pool.splice(Math.floor(Math.random() * pool.length), 1);
     squares.push({ pos, text: idea });
   });
-  setBoard(await move({ type: "write", squares }));
+  setBoard(await move({ type: "write", squares, fill: true }));
 }
 
 const mini = (p) =>
@@ -885,7 +902,7 @@ const keepPanel = () =>
   h("section", { class: "panel" },
     h("h2", {}, state.player ? "Your card is saved" : "Keep it all year"),
     h("p", {}, state.player ? "Your private link opens it on any device. Keep it somewhere safe, because there’s no other way back in."
-      : "Your card is only in this browser. Some browsers, Safari included, clear it after a week without a visit. Save it to get a private link that always opens it."),
+      : "Your card is only in this browser. Some browsers, Safari included, clear it after a week without a visit. Save it to get a private link that opens it on any device."),
     h("button", { onclick: act(state.player ? openPrivateLink : async () => { await enter({}); await openPrivateLink(); }) },
       state.player ? "Show my private link" : "Save my card"));
 
@@ -1018,7 +1035,10 @@ function editSquare(pos) {
   };
   const form = h("form", { onsubmit: act(async () => {
     if (input.value.trim() !== text || target.value !== String(goal))
-      setBoard(await move({ type: "write", squares: [{ pos, text: input.value, target: target.value }] }));
+      setBoard(await move({ type: "write", squares: [{ pos, text: input.value, target: target.value, was: { text, target: goal || null } }] }).catch((err) => {
+        load().catch(() => {}); // show the latest behind what was typed
+        throw err;
+      }));
     const next = text || !input.value.trim() ? undefined : nextEmpty();
     next === undefined ? sheet.close() : editSquare(next);
   }) },
@@ -1197,8 +1217,8 @@ function openMenu() {
       h("button", { class: "danger", onclick: act(async () => {
         if (!confirm(state.player ? "Delete your card, notes and nickname from every group and every year? This can't be undone."
           : "Delete the card on this device? This can't be undone.")) return;
-        if (state.player) await api("DELETE", "/me");
-        clearShelf();
+        if (state.player) await api("DELETE", "/me"); // a separate card kept only in this browser stays
+        else clearShelf();
         disconnect();
         toast("Deleted.");
       }) }, state.player ? "Delete all my data" : "Delete my card")));
@@ -1207,6 +1227,7 @@ function openMenu() {
 // The same card in another tab
 addEventListener("storage", (e) => e.key === "cards" && !state.player && !sheet.open && state.board && (hasSaved() ? start() : load()));
 
+const NOBODY = { player: null, groups: [], groupId: null };
 await show(true);
 </script>
 </body>

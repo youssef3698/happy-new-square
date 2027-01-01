@@ -280,6 +280,74 @@ test("the same card in two tabs, a removed member, and a double line", async () 
   await button(edit, "Save").click();
   await edit.getByText("saved in another tab").waitFor();
 
+  // No connection while switching over: what was typed stays open to try again
+  const first = await device(PHONE);
+  await first.goto(SITE);
+  await button(first, "Fill it with ideas").click();
+  await first.getByText("Card full.").waitFor();
+  const offline = await first.context().newPage();
+  await offline.goto(SITE);
+  await square(offline, 3).click();
+  await button(offline, "Edit or set a goal").click();
+  await offline.locator("textarea").fill("Still here");
+  await offline.route("**/api/me", (route) => route.abort());
+  await button(first, "Save my card").click();
+  await first.getByRole("heading", { name: "Your private link" }).waitFor();
+  await button(offline, "Save").click();
+  await offline.getByText("No connection.").waitFor();
+  assert.equal(await offline.locator("textarea").inputValue(), "Still here");
+  assert.equal(await offline.evaluate(() => localStorage.getItem("cards")), null);
+  await offline.unroute("**/api/me");
+
+  // Two devices editing one square, and deleting a saved card next to a separate unsaved one
+  const a = await device(PHONE);
+  await a.goto(SITE);
+  await button(a, "Fill it with ideas").click();
+  await a.getByText("Card full.").waitFor();
+  await button(a, "Save my card").click();
+  await a.getByRole("heading", { name: "Your private link" }).waitFor();
+  const aLink = await a.locator(".link").inputValue();
+  await button(a, "Close").click();
+  const b = await device(PHONE);
+  await b.goto(SITE);
+  await square(b, 0).click();
+  await b.locator("textarea").fill("Only in this browser");
+  await button(b, "Save and next").click();
+  await b.locator("textarea:placeholder-shown").waitFor();
+  await b.goto(aLink);
+  await button(b, "Open my card here").click();
+  const rewrite = async (page, words) => {
+    await square(page, 0).click();
+    await button(page, "Edit or set a goal").click();
+    await page.locator("textarea").fill(words);
+  };
+  await rewrite(b, "Older");
+  await rewrite(a, "Newer");
+  await button(a, "Save").click();
+  await a.locator('[data-pos="0"]', { hasText: "Newer" }).waitFor();
+  await button(b, "Save").click();
+  await b.getByText("It now says “Newer”").waitFor();
+  await b.locator('[data-pos="0"]', { hasText: "Newer" }).waitFor();
+  assert.equal(await b.locator("textarea").inputValue(), "Older");
+  await button(b, "Close").click();
+  await button(b, "Menu").click();
+  await button(b, "Delete all my data").click();
+  await b.locator('[data-pos="0"]', { hasText: "Only in this browser" }).waitFor();
+
+  // The link was replaced elsewhere, and the new one is pasted into the open tab
+  await button(first, "Close").click();
+  const phone = await device(PHONE);
+  await button(first, "Show my private link").click();
+  await phone.goto(await first.locator(".link").inputValue());
+  await button(phone, "Open my card here").click();
+  await button(phone, "Show my private link").click();
+  const oldLink = await phone.locator(".link").inputValue();
+  await button(phone, "Replace the link").click();
+  await phone.waitForFunction((old) => document.querySelector(".link").value !== old, oldLink);
+  const key = (await phone.locator(".link").inputValue()).split("#")[1];
+  await first.evaluate((hash) => { location.hash = hash; }, key);
+  await button(first, "Open my card here").waitFor();
+
   // A clock years ahead must not send the page in circles
   const future = await device(PHONE);
   await future.goto(SITE);

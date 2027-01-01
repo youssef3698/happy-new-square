@@ -151,8 +151,12 @@ async function move(action) {
   if (state.player) return api("POST", inGroup(`/card/${state.year}`), action);
   return oneTab(async () => {
     if (hasSaved()) {
-      await start();
-      if (state.player) throw new Error("This card was saved in another tab. Here’s the saved one. Make your change again.");
+      const me = await api("GET", "/me"); // without a connection this stops here, and what you typed stays open
+      if (me.player) {
+        connect(me);
+        await load().catch(start);
+        throw new Error("This card was saved in another tab. Here’s the saved one. Make your change again.");
+      }
     }
     const { card, scored } = play(localCard(state.year), action, { year: state.year });
     writeShelf({ ...readShelf(), [state.year]: card });
@@ -333,7 +337,7 @@ async function fillWithIdeas() {
     const [idea] = pool.splice(Math.floor(Math.random() * pool.length), 1);
     squares.push({ pos, text: idea });
   });
-  setBoard(await move({ type: "write", squares }));
+  setBoard(await move({ type: "write", squares, fill: true }));
 }
 
 const mini = (p) =>
@@ -379,7 +383,7 @@ const keepPanel = () =>
   h("section", { class: "panel" },
     h("h2", {}, state.player ? "Your card is saved" : "Keep it all year"),
     h("p", {}, state.player ? "Your private link opens it on any device. Keep it somewhere safe, because there’s no other way back in."
-      : "Your card is only in this browser. Some browsers, Safari included, clear it after a week without a visit. Save it to get a private link that always opens it."),
+      : "Your card is only in this browser. Some browsers, Safari included, clear it after a week without a visit. Save it to get a private link that opens it on any device."),
     h("button", { onclick: act(state.player ? openPrivateLink : async () => { await enter({}); await openPrivateLink(); }) },
       state.player ? "Show my private link" : "Save my card"));
 
@@ -510,7 +514,10 @@ function editSquare(pos) {
   };
   const form = h("form", { onsubmit: act(async () => {
     if (input.value.trim() !== text || target.value !== String(goal))
-      setBoard(await move({ type: "write", squares: [{ pos, text: input.value, target: target.value }] }));
+      setBoard(await move({ type: "write", squares: [{ pos, text: input.value, target: target.value, was: { text, target: goal || null } }] }).catch((err) => {
+        load().catch(() => {}); // show the latest behind what was typed
+        throw err;
+      }));
     const next = text || !input.value.trim() ? undefined : nextEmpty();
     next === undefined ? sheet.close() : editSquare(next);
   }) },
@@ -689,8 +696,8 @@ function openMenu() {
       h("button", { class: "danger", onclick: act(async () => {
         if (!confirm(state.player ? "Delete your card, notes and nickname from every group and every year? This can't be undone."
           : "Delete the card on this device? This can't be undone.")) return;
-        if (state.player) await api("DELETE", "/me");
-        clearShelf();
+        if (state.player) await api("DELETE", "/me"); // a separate card kept only in this browser stays
+        else clearShelf();
         disconnect();
         toast("Deleted.");
       }) }, state.player ? "Delete all my data" : "Delete my card")));
@@ -716,13 +723,15 @@ document.addEventListener("visibilitychange", () => {
 // The same card in another tab
 addEventListener("storage", (e) => e.key === "cards" && !state.player && !sheet.open && state.board && (hasSaved() ? start() : load()));
 
+const NOBODY = { player: null, groups: [], groupId: null };
 async function start() {
   const link = new URLSearchParams(location.hash.slice(1));
   try {
     if (hasSaved()) {
       const me = await api("GET", "/me");
       if (me.player) connect(me);
-    } else Object.assign(state, { player: null, groups: [], groupId: null });
+      else Object.assign(state, NOBODY);
+    } else Object.assign(state, NOBODY);
     if (link.get("join")) return await arriveByInvite(link.get("join"));
     if (link.get("me")) return await arriveByPrivateLink(link.get("me"));
     await load();

@@ -107,7 +107,9 @@ export function cleanCard(raw, year, now = new Date()) {
     const t = Date.parse(value);
     return Number.isNaN(t) ? null : new Date(Math.max(opens(year), Math.min(t, now, closes(year)))).toISOString();
   };
-  let id = 0;
+  const isId = (n) => Number.isInteger(n) && n > 0 && n < 1e6;
+  const used = new Set();
+  let last = isId(raw?.last) ? raw.last : 0;
   for (const pos of SPOTS) {
     const text = clean(raw?.text?.[pos], MAX_TEXT);
     if (!text) continue;
@@ -121,9 +123,15 @@ export function cleanCard(raw, year, now = new Date()) {
       const at = time(s?.at);
       const amount = Number.isInteger(s?.amount) && s.amount >= 0 && s.amount <= MAX_TARGET ? s.amount : 0;
       const note = clean(s?.note, MAX_NOTE);
-      if (at && (amount || note) && id < MAX_STEPS) (card.steps[pos] ??= []).push({ id: card.last = ++id, amount, note, at });
+      if (at && (amount || note) && used.size < MAX_STEPS) {
+        const id = isId(s.id) && !used.has(s.id) ? s.id : Math.max(last, ...used) + 1;
+        used.add(id);
+        (card.steps[pos] ??= []).push({ id, amount, note, at });
+      }
     }
   }
+  last = Math.max(last, ...used);
+  if (last) card.last = last;
   return card;
 }
 
@@ -145,12 +153,17 @@ export function play(before, action, { year, now = new Date(), random = Math.ran
   }
 
   switch (action.type) {
-    // { squares: [{ pos, text, target? }] }. Leaving target out keeps it.
+    // { squares: [{ pos, text, target?, was? }], fill? }. Leaving target out keeps it.
+    // was: the { text, target } the writer saw, so an older view can't replace newer words.
+    // fill only touches squares that are empty now, whatever the page showed.
     case "write": {
       rule(Array.isArray(action.squares) && action.squares.length > 0 && action.squares.length <= 24, "Bad request");
       for (const s of action.squares) {
         rule(SPOTS.includes(s?.pos), "No such square.");
+        if (action.fill && card.text[s.pos]) continue;
         const old = { text: card.text[s.pos], target: card.target[s.pos] ?? null };
+        rule(!s.was || (s.was.text === old.text && (s.was.target ?? null) === old.target),
+          `This square was changed on another device or tab. It now says “${old.text || "nothing"}”. Close this and open it again to change it.`);
         const text = clean(s.text, MAX_TEXT);
         const target = !text ? null : s.target === undefined ? old.target
           : s.target === null || s.target === "" ? null : Number(s.target);

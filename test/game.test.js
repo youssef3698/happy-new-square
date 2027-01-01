@@ -100,6 +100,32 @@ test("an update's id is never used again", () => {
   assert.deepEqual(r.card.steps[0].map((s) => s.id), [1, 3]);
 });
 
+test("ids survive the trip through browser storage", () => {
+  const now = new Date("2027-06-01");
+  const stored = (card) => cleanCard(JSON.parse(JSON.stringify(card)), 2027, now);
+  const note = { type: "step", pos: 0, note: "x" };
+  let card = full();
+  for (const action of [note, note, { type: "unstep", pos: 0, id: 1 }, { type: "unstep", pos: 0, id: 2 }, note]) card = run(stored(card), action).card;
+  assert.deepEqual(stored(card).steps[0].map((s) => s.id), [3]);
+  const odd = stored({ text: ["a"], steps: { 0: [{ id: 2, note: "a", at: now }, { id: 2, note: "b", at: now }, { id: "x", note: "c", at: now }] } });
+  assert.deepEqual(odd.steps[0].map((s) => s.id), [2, 3, 4]);
+  assert.equal(odd.last, 4);
+});
+
+test("filling with ideas never replaces something written meanwhile", () => {
+  const before = emptyCard();
+  before.text[0] = "Finish the quilt";
+  const { card } = run(before, { type: "write", fill: true, squares: [{ pos: 0, text: "Watch a sunrise" }, { pos: 1, text: "Bake bread" }] });
+  assert.deepEqual(card.text.slice(0, 2), ["Finish the quilt", "Bake bread"]);
+});
+
+test("an edit from an older view is refused instead of replacing newer words", () => {
+  const was = { text: "Thing 0", target: null };
+  const edit = (text) => ({ type: "write", squares: [{ pos: 0, text, target: "", was }] });
+  const { card } = run(full(), edit("Newer"));
+  assert.throws(() => run(card, edit("Older")), /now says “Newer”/);
+});
+
 test("progress adds up, and emptying a square clears it", () => {
   const r = run(full(), { type: "write", squares: [{ pos: 0, text: "Read", target: "12" }] },
     { type: "step", pos: 0, amount: "3", note: "Dune" }, { type: "step", pos: 0, amount: 2 });
@@ -126,7 +152,7 @@ test("cards from outside are rebuilt, with times that can't lie outside the year
   assert.equal(card.text[1].length, MAX_TEXT);
   assert.deepEqual(card.target, { 0: 5 });
   assert.deepEqual(card.done, { 0: "2026-12-31T10:00:00.000Z", 1: june.now.toISOString() });
-  assert.deepEqual(card.steps, { 0: [{ id: 1, amount: 2, note: "ok", at: at(5) }] });
+  assert.deepEqual(card.steps, { 0: [{ id: 7, amount: 2, note: "ok", at: at(5) }] });
   assert.equal(card.evil, undefined);
   for (const junk of [null, 5, "x", [], {}, { text: 5, done: [], steps: null }]) assert.deepEqual(cleanCard(junk, 2027, june.now), emptyCard());
   assert.deepEqual(cleanCard(full(), 2027, june.now), full());
