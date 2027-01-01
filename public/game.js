@@ -4,7 +4,7 @@ export const JOKER = 12; // the free square in the middle
 export const SIZE = 5;
 export const MAX_TEXT = 80;
 export const MAX_NOTE = 120;
-export const MAX_STEPS = 500; // progress updates on one card
+export const MAX_STEPS = 200; // progress updates on one card
 export const FIRST_YEAR = 2027;
 export const MAX_TARGET = 99999;
 export const INKS = ["red", "blue", "green", "pink", "orange", "violet", "teal", "lime"];
@@ -131,7 +131,7 @@ export function cleanCard(raw, year, now = new Date()) {
 export function play(before, action, { year, now = new Date(), random = Math.random }) {
   const card = structuredClone(before);
   const events = [];
-  const tell = (kind, detail = "") => events.push({ kind, detail });
+  const tell = (kind, detail = "", step) => events.push({ kind, detail, ...(step && { step }) });
   const stage = phase(year, now);
   const started = Object.keys(before.done).length > 0 || Object.keys(before.steps).length > 0;
   const { pos } = action;
@@ -193,7 +193,7 @@ export function play(before, action, { year, now = new Date(), random = Math.ran
       rule(all.length < MAX_STEPS, "This card has no room for more updates. Remove an old one first.");
       const id = Math.max(0, ...all.map((s) => s.id)) + 1;
       (card.steps[pos] ??= []).push({ id, amount, note, at: now.toISOString() });
-      tell("step", `“${card.text[pos]}”${goal ? ` ${total(card.steps[pos])}/${goal}` : ""}${note ? `: ${note}` : ""}`);
+      tell("step", `“${card.text[pos]}”${goal ? ` ${total(card.steps[pos])}/${goal}` : ""}${note ? `: ${note}` : ""}`, id);
       break;
     }
     case "unstep": {
@@ -220,5 +220,8 @@ export function play(before, action, { year, now = new Date(), random = Math.ran
     default:
       rule(false, "Bad request");
   }
-  return { card, events, scored };
+  // Updates that are gone now, so their notes can go from the group's news as well
+  const ids = (c) => Object.values(c.steps).flat().map((s) => s.id);
+  const kept = new Set(ids(card));
+  return { card, events, scored, dropped: ids(before).filter((id) => !kept.has(id)) };
 }

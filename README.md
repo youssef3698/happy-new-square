@@ -10,7 +10,7 @@ Free, no ads, no accounts. Inspired by [a YouTube short by magnify](https://www.
 
 ## Run it
 
-Needs Node 22 or newer.
+Needs Node 22.19 or newer.
 
     npm install
     npm run dev     # http://localhost:3000, on Cloudflare's own runtime, data in ./.wrangler
@@ -37,13 +37,13 @@ The rules live in `public/game.js`. The browser runs them for cards on the devic
 
 | Limit | |
 | --- | --- |
-| New saved cards | 60 an hour per network, 5,000 a day for the whole site (`MAX_NEW_PLAYERS_PER_DAY`) |
-| Changes to a card | 600 an hour |
+| New saved cards | 60 an hour per network, 1,000 a day for the whole site (`MAX_NEW_PLAYERS_PER_DAY`) |
+| Changes to a card | 200 an hour |
 | Groups | 30 people each, 10 per person |
-| Unused cards | deleted after 400 days |
-| Recent changes | deleted after 60 days |
+| Unused cards | cleaned up after 400 days |
+| Recent changes | cleaned up after 60 days |
 
-Network addresses are only used as a keyed hash that changes daily. "Delete all my data" removes a person's rows at once. Cleanup runs on the first visit of a saved player each day, so there is no cron job.
+Network addresses are only used as a keyed hash that changes daily. "Delete all my data" removes a person's rows at once. Cleanup runs in small steps, at most once an hour when a saved player visits, so there is no cron job.
 
 ## Host your own (Cloudflare, free plan)
 
@@ -54,7 +54,7 @@ Network addresses are only used as a keyed hash that changes daily. "Delete all 
 3. Read `public/privacy.html` and make it true for you: your contact, host and region.
 4. Run `npm run deploy`, then `npx wrangler secret put PEPPER` with a long random value. It scrambles network addresses for the abuse limits. Saving cards fails until it's set.
 
-The free plan allows 100,000 API calls and 100,000 written rows a day. A change to a card writes about 5 rows. Past that, saved cards and groups stop until midnight UTC, while cards kept in the browser carry on.
+The free plan allows 100,000 API calls and 100,000 written rows a day. A change to a card writes about 5 rows. It also allows 5 million read rows a day, and a look at a full group of 30 reads up to about 1,600. Past any of these, saved cards and groups stop until midnight UTC, while cards kept in the browser carry on.
 
 ## Licence
 

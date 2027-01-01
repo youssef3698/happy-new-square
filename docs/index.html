@@ -250,7 +250,7 @@ const JOKER = 12; // the free square in the middle
 const SIZE = 5;
 const MAX_TEXT = 80;
 const MAX_NOTE = 120;
-const MAX_STEPS = 500; // progress updates on one card
+const MAX_STEPS = 200; // progress updates on one card
 const FIRST_YEAR = 2027;
 const MAX_TARGET = 99999;
 const INKS = ["red", "blue", "green", "pink", "orange", "violet", "teal", "lime"];
@@ -377,7 +377,7 @@ function cleanCard(raw, year, now = new Date()) {
 function play(before, action, { year, now = new Date(), random = Math.random }) {
   const card = structuredClone(before);
   const events = [];
-  const tell = (kind, detail = "") => events.push({ kind, detail });
+  const tell = (kind, detail = "", step) => events.push({ kind, detail, ...(step && { step }) });
   const stage = phase(year, now);
   const started = Object.keys(before.done).length > 0 || Object.keys(before.steps).length > 0;
   const { pos } = action;
@@ -439,7 +439,7 @@ function play(before, action, { year, now = new Date(), random = Math.random }) 
       rule(all.length < MAX_STEPS, "This card has no room for more updates. Remove an old one first.");
       const id = Math.max(0, ...all.map((s) => s.id)) + 1;
       (card.steps[pos] ??= []).push({ id, amount, note, at: now.toISOString() });
-      tell("step", `“${card.text[pos]}”${goal ? ` ${total(card.steps[pos])}/${goal}` : ""}${note ? `: ${note}` : ""}`);
+      tell("step", `“${card.text[pos]}”${goal ? ` ${total(card.steps[pos])}/${goal}` : ""}${note ? `: ${note}` : ""}`, id);
       break;
     }
     case "unstep": {
@@ -466,7 +466,10 @@ function play(before, action, { year, now = new Date(), random = Math.random }) 
     default:
       rule(false, "Bad request");
   }
-  return { card, events, scored };
+  // Updates that are gone now, so their notes can go from the group's news as well
+  const ids = (c) => Object.values(c.steps).flat().map((s) => s.id);
+  const kept = new Set(ids(card));
+  return { card, events, scored, dropped: ids(before).filter((id) => !kept.has(id)) };
 }
 const root = document.getElementById("app");
 const sheet = document.getElementById("sheet");
@@ -591,12 +594,21 @@ function openSheet(...kids) {
 }
 sheet.addEventListener("click", (e) => e.target === sheet && sheet.close());
 
+// Browsers inside other apps often refuse to copy.
+async function copy(url, message) {
+  try {
+    await navigator.clipboard.writeText(url);
+    toast(message);
+  } catch {
+    sheet.querySelector(".link")?.select();
+    toast("This browser won’t copy for you. Hold the link above to copy it.");
+  }
+}
 async function share(url, text) {
   if (navigator.share && matchMedia("(pointer: coarse)").matches) {
     await navigator.share({ url, text }).catch((e) => { if (e.name !== "AbortError") throw e; });
   } else {
-    await navigator.clipboard.writeText(url);
-    toast("Link copied. Paste it in a message.");
+    await copy(url, "Link copied. Paste it in a message.");
   }
 }
 
@@ -634,8 +646,14 @@ function localBoard(year) {
 
 const inGroup = (path) => path + (state.groupId ? `?group=${state.groupId}` : "");
 
+const hasSaved = () => /(^|; )saved=1/.test(document.cookie);
+
 // Plays one action on your own card, here or on the server. Same rules either way.
 async function move(action) {
+  if (!state.player && hasSaved()) {
+    await start();
+    if (state.player) throw new Error("This card was saved in another tab. Here’s the saved one. Make your change again.");
+  }
   if (state.player) return api("POST", inGroup(`/card/${state.year}`), action);
   const { card, scored } = play(localCard(state.year), action, { year: state.year });
   writeShelf({ ...readShelf(), [state.year]: card });
@@ -881,10 +899,11 @@ function render() {
             h("h2", {}, "Nobody else yet"),
             h("p", {}, "Send the invite link to start the race."),
             h("button", { class: "solid", onclick: act(openInvite) }, "Invite people")),
+          keepPanel(),
           b.events.length > 0 && h("section", { class: "feed" }, h("h2", {}, "Lately"), h("ul", {}, b.events.map(story))),
         ] : [h("section", { class: "panel" },
           h("h2", {}, "Make it a race"),
-          h("p", {}, "On the real site you send a private link to family or friends. You see each other’s cards, and the first bingo wins a prize you pick."),
+          h("p", {}, "On the real site you send an invite link to family or friends. You see each other’s cards, and the first bingo wins a prize you pick."),
           h("button", { class: "solid", onclick: act(() => show(true)) }, "See a group"))])),
     h("footer", { class: "about" },
       h("p", {}, "Inspired by ", h("a", { href: "https://www.youtube.com/shorts/cy5NJ4cNy1M", rel: "noopener" }, "a YouTube short by magnify"),
@@ -1005,6 +1024,7 @@ function editSquare(pos) {
 }
 
 async function mark(pos, done) {
+  const hadLine = progress(player(myId()).done).lines.length > 0;
   const board = await move({ type: "mark", pos, done });
   sheet.close();
   state.stamped = done ? pos : null;
@@ -1012,14 +1032,14 @@ async function mark(pos, done) {
   if (!board.scored) return;
   const me = player(myId());
   const full = board.scored === "full";
-  const first = board.group && board.winners[full ? "full" : "bingo"] === me.id && (full || progress(me.done).lines.length === 1);
+  const first = board.group && board.winners[full ? "full" : "bingo"] === me.id && (full || !hadLine);
   const prize = board.prizes[full ? "full" : "bingo"];
   setTimeout(() => {
     celebrate(me.ink);
     openSheet(
       h("h2", { id: "sheet-title", class: "shout" }, full ? "Full card!" : "Bingo!"),
       h("p", {}, first ? `You’re the first in the group.${prize ? ` You win: ${prize}` : ""}`
-        : full ? "All 24. What a year." : progress(me.done).lines.length === 1 ? "That’s your first line." : "Another line done."),
+        : full ? "All 24. What a year." : !hadLine ? "That’s your first line." : "Another line done."),
       h("button", { class: "solid", onclick: () => sheet.close() }, "Back to my card"));
   }, 650);
 }
@@ -1071,11 +1091,10 @@ async function openInvite() {
 async function openPrivateLink() {
   const show = ({ url }) => openSheet(
     h("h2", { id: "sheet-title" }, "Your private link"),
-    h("p", {}, "It opens your card on any phone or computer. Send it to yourself or bookmark it. Don’t share it: whoever has it can change your card."),
+    h("p", {}, "It opens your card on any phone or computer. Send it to yourself or save it in your notes. Don’t share it: whoever has it can change your card."),
     linkBox(url),
     h("button", { class: "solid", onclick: act(async () => {
-      await navigator.clipboard.writeText(url);
-      toast("Private link copied. Keep it somewhere safe.");
+      await copy(url, "Private link copied. Keep it somewhere safe.");
     }) }, "Copy my private link"),
     h("button", { class: "text", onclick: act(async () => {
       if (!confirm("Make a new private link? The old one stops working, and other devices are signed out.")) return;
@@ -1166,7 +1185,7 @@ function openMenu() {
 }
 
 // The same card in another tab
-addEventListener("storage", (e) => e.key === "cards" && !state.player && !sheet.open && state.board && load());
+addEventListener("storage", (e) => e.key === "cards" && !state.player && !sheet.open && state.board && (hasSaved() ? start() : load()));
 
 await show(true);
 </script>

@@ -97,7 +97,7 @@ test("shuffling keeps every square with its goal", () => {
 test("progress adds up, and emptying a square clears it", () => {
   const r = run(full(), { type: "write", squares: [{ pos: 0, text: "Read", target: "12" }] },
     { type: "step", pos: 0, amount: "3", note: "Dune" }, { type: "step", pos: 0, amount: 2 });
-  assert.deepEqual(r.events, [{ kind: "step", detail: "“Read” 5/12" }]);
+  assert.deepEqual(r.events, [{ kind: "step", detail: "“Read” 5/12", step: 2 }]);
   assert.equal(run(r.card, { type: "unstep", pos: 0, id: 1 }).card.steps[0].length, 1);
   assert.equal(run(r.card, { type: "write", squares: [{ pos: 0, text: "" }] }).card.steps[0], undefined);
   for (const bad of [-3, 0, 1.5, "x", 1e9]) assert.throws(() => run(r.card, { type: "step", pos: 0, amount: bad }), RuleError);

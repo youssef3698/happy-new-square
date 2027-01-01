@@ -34,7 +34,7 @@ async function api(method, path, data) {
   try {
     res = await fetch(`/api${path}`, {
       method,
-      headers: data ? { "Content-Type": "application/json" } : {},
+      headers: { "X-Player": state.player?.id ?? "", ...(data && { "Content-Type": "application/json" }) },
       body: data ? JSON.stringify(data) : undefined,
     });
   } catch {
@@ -42,6 +42,8 @@ async function api(method, path, data) {
   }
   const json = await res.json().catch(() => ({}));
   if (res.status === 401 && state.player) disconnect();
+  // Removed from the group, or it was deleted: carry on with what's left.
+  if (res.status === 404 && path.includes("?group=")) await regroup();
   if (!res.ok) throw new Error(json.error ?? (res.status === 429 ? "Saved cards and groups are so busy today that they’re resting. Nothing is lost. Try again tomorrow." : "Something went wrong. Try again in a moment."));
   return json;
 }
@@ -86,12 +88,21 @@ function openSheet(...kids) {
 }
 sheet.addEventListener("click", (e) => e.target === sheet && sheet.close());
 
+// Browsers inside other apps often refuse to copy.
+async function copy(url, message) {
+  try {
+    await navigator.clipboard.writeText(url);
+    toast(message);
+  } catch {
+    sheet.querySelector(".link")?.select();
+    toast("This browser won’t copy for you. Hold the link above to copy it.");
+  }
+}
 async function share(url, text) {
   if (navigator.share && matchMedia("(pointer: coarse)").matches) {
     await navigator.share({ url, text }).catch((e) => { if (e.name !== "AbortError") throw e; });
   } else {
-    await navigator.clipboard.writeText(url);
-    toast("Link copied. Paste it in a message.");
+    await copy(url, "Link copied. Paste it in a message.");
   }
 }
 
@@ -129,8 +140,14 @@ function localBoard(year) {
 
 const inGroup = (path) => path + (state.groupId ? `?group=${state.groupId}` : "");
 
+const hasSaved = () => /(^|; )saved=1/.test(document.cookie);
+
 // Plays one action on your own card, here or on the server. Same rules either way.
 async function move(action) {
+  if (!state.player && hasSaved()) {
+    await start();
+    if (state.player) throw new Error("This card was saved in another tab. Here’s the saved one. Make your change again.");
+  }
   if (state.player) return api("POST", inGroup(`/card/${state.year}`), action);
   const { card, scored } = play(localCard(state.year), action, { year: state.year });
   writeShelf({ ...readShelf(), [state.year]: card });
@@ -375,6 +392,7 @@ function render() {
             h("h2", {}, "Nobody else yet"),
             h("p", {}, "Send the invite link to start the race."),
             h("button", { class: "solid", onclick: act(openInvite) }, "Invite people")),
+          keepPanel(),
           b.events.length > 0 && h("section", { class: "feed" }, h("h2", {}, "Lately"), h("ul", {}, b.events.map(story))),
         ] : [!blank && keepPanel(), invitePanel()])),
     h("footer", { class: "about" },
@@ -497,6 +515,7 @@ function editSquare(pos) {
 }
 
 async function mark(pos, done) {
+  const hadLine = progress(player(myId()).done).lines.length > 0;
   const board = await move({ type: "mark", pos, done });
   sheet.close();
   state.stamped = done ? pos : null;
@@ -504,14 +523,14 @@ async function mark(pos, done) {
   if (!board.scored) return;
   const me = player(myId());
   const full = board.scored === "full";
-  const first = board.group && board.winners[full ? "full" : "bingo"] === me.id && (full || progress(me.done).lines.length === 1);
+  const first = board.group && board.winners[full ? "full" : "bingo"] === me.id && (full || !hadLine);
   const prize = board.prizes[full ? "full" : "bingo"];
   setTimeout(() => {
     celebrate(me.ink);
     openSheet(
       h("h2", { id: "sheet-title", class: "shout" }, full ? "Full card!" : "Bingo!"),
       h("p", {}, first ? `You’re the first in the group.${prize ? ` You win: ${prize}` : ""}`
-        : full ? "All 24. What a year." : progress(me.done).lines.length === 1 ? "That’s your first line." : "Another line done."),
+        : full ? "All 24. What a year." : !hadLine ? "That’s your first line." : "Another line done."),
       h("button", { class: "solid", onclick: () => sheet.close() }, "Back to my card"));
   }, 650);
 }
@@ -563,11 +582,10 @@ async function openInvite() {
 async function openPrivateLink() {
   const show = ({ url }) => openSheet(
     h("h2", { id: "sheet-title" }, "Your private link"),
-    h("p", {}, "It opens your card on any phone or computer. Send it to yourself or bookmark it. Don’t share it: whoever has it can change your card."),
+    h("p", {}, "It opens your card on any phone or computer. Send it to yourself or save it in your notes. Don’t share it: whoever has it can change your card."),
     linkBox(url),
     h("button", { class: "solid", onclick: act(async () => {
-      await navigator.clipboard.writeText(url);
-      toast("Private link copied. Keep it somewhere safe.");
+      await copy(url, "Private link copied. Keep it somewhere safe.");
     }) }, "Copy my private link"),
     h("button", { class: "text", onclick: act(async () => {
       if (!confirm("Make a new private link? The old one stops working, and other devices are signed out.")) return;
@@ -675,12 +693,12 @@ document.addEventListener("visibilitychange", () => {
   refresh();
 });
 // The same card in another tab
-addEventListener("storage", (e) => e.key === "cards" && !state.player && !sheet.open && state.board && load());
+addEventListener("storage", (e) => e.key === "cards" && !state.player && !sheet.open && state.board && (hasSaved() ? start() : load()));
 
 async function start() {
   const link = new URLSearchParams(location.hash.slice(1));
   try {
-    if (/(^|; )saved=1/.test(document.cookie)) {
+    if (hasSaved()) {
       const me = await api("GET", "/me");
       if (me.player) connect(me);
     }

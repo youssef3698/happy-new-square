@@ -28,15 +28,20 @@ after(async () => {
 let net = 0;
 // A browser with its own cookie and network address
 function visitor(ip = `10.0.0.${++net}`) {
-  let cookie = "";
-  return async (method, path, data, headers = {}) => {
+  let cookie = "", shown = ""; // whose card the page shows
+  const send = async (method, path, data, headers = {}) => {
     const res = await app.request(`/api${path}`, {
       method, body: data && JSON.stringify(data),
-      headers: { origin: ORIGIN, "content-type": "application/json", "cf-connecting-ip": ip, cookie, ...headers },
+      headers: { origin: ORIGIN, "content-type": "application/json", "cf-connecting-ip": ip, "x-player": shown, cookie, ...headers },
     }, env);
     for (const line of res.headers.getSetCookie()) if (line.startsWith("key=")) cookie = line.split(";")[0];
-    return { status: res.status, ...(await res.json()) };
+    const json = await res.json();
+    if (res.ok && (path === "/play" || (method === "GET" && path === "/me"))) shown = json.player?.id ?? "";
+    if (res.ok && method === "DELETE" && path === "/me") shown = "";
+    if (res.ok && path === "/signin") await send("GET", "/me");
+    return { status: res.status, ...json };
   };
+  return send;
 }
 const codeOf = async (organizer, group) => (await organizer("GET", `/groups/${group}/invite`)).url.split("#join=")[1];
 async function club(...names) {
@@ -177,8 +182,72 @@ test("cheers are for other people's crossed-off squares, inside the group", asyn
   await cross(ana, 0);
   assert.deepEqual(await seen(), {});
   await cheer(ben, ana.id, 0);
+  assert.equal((await cheer(ben, [ana.id], "0")).status, 409);
   await ben("DELETE", "/me");
   assert.deepEqual(await seen(), {});
+  assert.ok(!JSON.stringify(await q("select * from cards")).includes(ben.id));
+});
+
+test("a tab that still shows another card can't change or read the one opened since", async () => {
+  const { people: [ana] } = await club("Ana");
+  const { people: [ben] } = await club("Ben");
+  const key = (await ben("GET", "/me/link")).url.split("#me=")[1];
+  await ana("POST", "/signin", { key }); // one browser, now on Ben's card
+  const stale = { "x-player": ana.id };
+  assert.equal((await ana("DELETE", "/me", undefined, stale)).status, 409);
+  assert.equal((await ana("GET", "/me/link", undefined, stale)).status, 409);
+  assert.equal((await ana("POST", "/play", { cards: { [YEAR]: { text: ["Draft"] } } }, { "x-player": "" })).status, 409, "a draft isn't dropped silently");
+  assert.equal((await ben("GET", `/board/${YEAR}`)).status, 200);
+  const gone = visitor();
+  assert.equal((await gone("POST", "/play", { start: "G", name: "A" }, { "x-player": ana.id })).status, 401);
+  assert.equal((await gone("POST", `/cheers/${YEAR}?group=${crypto.randomUUID()}`, { player: ana.id, pos: 0, on: true })).status, 401);
+});
+
+test("removing a progress update takes its note out of the news", async () => {
+  const { group, people: [ana] } = await club("Ana");
+  await fill(ana);
+  const play = (action) => ana("POST", `/card/${YEAR}?group=${group}`, action);
+  await play({ type: "step", pos: 0, note: "Keep this" });
+  await play({ type: "step", pos: 0, note: "Secret" });
+  assert.ok(!JSON.stringify(await play({ type: "unstep", pos: 0, id: 2 })).includes("Secret"));
+  assert.ok(JSON.stringify(await play({ type: "step", pos: 1, note: "Later" })).includes("Keep this"));
+  assert.ok(!JSON.stringify(await play({ type: "write", squares: [{ pos: 0, text: "" }] })).includes("Keep this"));
+});
+
+test("a card that changed meanwhile undoes the whole change, and a busy card loses nothing", async () => {
+  const { group, people: [ana, ben, cleo] } = await club("Ana", "Ben", "Cleo");
+  await fill(ana);
+  await cross(ana, 0);
+  const late = env.DB.batch([
+    env.DB.prepare("update cards set card = '{}', rev = 2 where player_id = ?1").bind(ana.id),
+    env.DB.prepare("insert into events (player_id, year, kind) values (?1, 2027, 'late')").bind(ana.id)]);
+  await assert.rejects(late, /stale_card/);
+  assert.equal((await q("select 1 from events where kind = 'late'")).length, 0);
+  const cheer = (v) => v("POST", `/cheers/${YEAR}?group=${group}`, { player: ana.id, pos: 0, on: true });
+  await Promise.all([cheer(ben), cheer(cleo), cross(ana, 1)]);
+  const { players: [card] } = await ana("GET", `/board/${YEAR}?group=${group}`);
+  assert.deepEqual([card.count, card.cheers[0].length], [2, 2]);
+});
+
+test("looking at a full, busy group stays cheap, and so does coming back", async () => {
+  const { group, people: [ana] } = await club("Ana");
+  await q(`insert into players (id, key_hash, name, ink) with recursive s(i) as (select 1 union all select i + 1 from s where i < 29) select 'full' || i, 'full' || i, 'F' || i, 'red' from s`);
+  await q(`insert into members (group_id, player_id, joined_at) select ?1, id, '2026-01-01' from players where id like 'full%'`, [group]);
+  const fans = JSON.stringify(Object.fromEntries([...Array(29).keys()].map((i) => [`full${i + 1}`, [0, 1, 2, 3, 4]])));
+  await q(`insert into cards (player_id, year, card, cheers) select id, ${YEAR}, '{"text":[],"done":{},"target":{},"steps":{}}', ?1 from players where id like 'full%'`, [fans]);
+  await q(`insert into events (player_id, year, kind) with recursive s(i) as (select 1 union all select i + 1 from s where i < 100) select p.id, ${YEAR}, 'cross' from s, players p where p.id like 'full%'`);
+  await ana("GET", "/me");
+  const used = { rows_read: 0, rows_written: 0 };
+  const add = (r) => { for (const k in used) used[k] += r.meta[k]; return r; };
+  const real = env.DB;
+  const spy = (stmt) => ({ stmt, bind: (...v) => spy(stmt.bind(...v)), all: async () => add(await stmt.all()) });
+  env = { ...env, DB: { prepare: (t) => spy(real.prepare(t)), batch: async (list) => (await real.batch(list.map((s) => s.stmt))).map(add) } };
+  const { players, events } = await ana("GET", `/board/${YEAR}?group=${group}`);
+  assert.deepEqual([players.length, events.length], [30, 12]);
+  assert.ok(used.rows_read < 1600, `${used.rows_read} rows read`);
+  await ana("GET", "/me");
+  assert.equal(used.rows_written, 0);
+  env = { ...env, DB: real };
 });
 
 test("bad input is refused", async () => {
@@ -209,13 +278,16 @@ test("abuse limits: group size, groups each, changes, new cards per network and 
   for (let i = 0; i < 9; i++) assert.equal((await ana("POST", "/play", { start: `G${i}` })).status, 200);
   assert.equal((await ana("POST", "/play", { start: "G10" })).status, 409);
 
-  await q(`update limits set n = 600 where key like 'write:' || $1 || ':%'`, [ana.id]);
+  await q(`update limits set n = 200 where key like 'write:' || $1 || ':%'`, [ana.id]);
   assert.equal((await ana("POST", `/card/${YEAR}`, { type: "shuffle" })).status, 429);
 
   const statuses = [];
   for (let i = 0; i < 61; i++) statuses.push((await visitor("2001:db8:1:2::" + i)("POST", "/play", {})).status);
   assert.equal(statuses[59], 200);
   assert.equal(statuses[60], 429, "one IPv6 network counts as one visitor");
+  await q("update limits set n = 60 where key like 'newPlayer:%' and n = (select max(n) from limits where key like 'newPlayer:%' and key not like '%all%')");
+  for (const same of ["2001:db8:1:2:aaaa::1", "2001:0db8:0001:0002::", "2001:db8:1:2:3:4:5:6"]) assert.equal((await visitor(same)("POST", "/play", {})).status, 429, same);
+  assert.equal((await visitor("2001:db8::1")("POST", "/play", {})).status, 200);
   assert.ok(!/2001|10\.0/.test(JSON.stringify(await q("select key from limits"))), "no addresses are stored");
 
   await q(`update limits set n = 150 where key like 'newPlayer:all:%'`);

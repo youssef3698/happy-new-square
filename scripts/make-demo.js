@@ -82,7 +82,7 @@ app = swap(app, `h("button", { onclick: openMenu }, b.group ? "Group" : "Menu")`
 app = swap(app, `root.replaceChildren(\n    h("header", { class: "top" }`, `root.replaceChildren(\n    demoBar(),\n    h("header", { class: "top" }`);
 app = swap(app, "[!blank && keepPanel(), invitePanel()]", `[h("section", { class: "panel" },
           h("h2", {}, "Make it a race"),
-          h("p", {}, "On the real site you send a private link to family or friends. You see each other’s cards, and the first bingo wins a prize you pick."),
+          h("p", {}, "On the real site you send an invite link to family or friends. You see each other’s cards, and the first bingo wins a prize you pick."),
           h("button", { class: "solid", onclick: act(() => show(true)) }, "See a group"))]`);
 app = swap(app, "This browser won't store your card. Save it with a private link to keep it.", "This browser won't keep your card after you close the page.");
 app = cut(app, `      h("p", {}, "Free, no ads, no tracking. "`, `  if (focused`, "));\n");

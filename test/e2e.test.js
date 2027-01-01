@@ -241,6 +241,58 @@ test("a group races for a prize", async () => {
   await shot(leo, "phone-11-privacy");
 });
 
+test("the same card in two tabs, a removed member, and a double line", async () => {
+  const one = await device(PHONE);
+  await one.goto(SITE);
+  await button(one, "Fill it with ideas").click();
+  const two = await one.context().newPage();
+  await two.goto(SITE);
+  await two.locator(".ticket").waitFor();
+  await square(two, 0).click(); // busy in a sheet while the other tab saves
+  await button(one, "Save my card").click();
+  await one.getByRole("heading", { name: "Your private link" }).waitFor();
+  await button(one, "Close").click();
+  await button(two, "Cross it off").click();
+  await two.getByText("saved in another tab").waitFor();
+  assert.equal(await two.locator(".cell.empty").count(), 0);
+  await button(two, "Close").click().catch(() => {});
+  await crossOff(two, 0);
+
+  // First bingo with two lines at once
+  const host = await device(DESKTOP);
+  await host.goto(SITE);
+  await button(host, "Fill it with ideas").click();
+  await button(host, "Start a group").click();
+  await host.getByLabel("Group name").fill("Two lines");
+  await host.getByLabel("Your nickname").fill("Hana");
+  await button(host, "Start").click();
+  await host.getByRole("heading", { name: "Invite people" }).waitFor();
+  const invite = await host.locator(".link").inputValue();
+  await button(host, "Close").click();
+  await host.getByText("Your card is saved").waitFor(); // the way to your private link
+  await one.goto(invite);
+  await one.getByLabel("Your nickname").fill("Omar");
+  await button(one, "Join").click();
+  await one.locator(".prizes").waitFor();
+  for (const pos of [1, 2, 3, 4, 5, 10, 15, 20, 0]) await crossOff(host, pos);
+  await host.getByText("You’re the first in the group.").waitFor();
+  await button(host, "Back to my card").click();
+
+  // Removed while the page is open: back to your own card
+  await button(host, "Group").click();
+  await button(host, "Remove Omar").click();
+  await host.locator(".people li", { hasText: "Omar" }).waitFor({ state: "detached" });
+  await one.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await one.locator(".prizes").waitFor({ state: "detached" });
+  await crossOff(one, 7);
+});
+
+test("missing files don't reach the API", async () => {
+  const res = await fetch(`${SITE}/favicon.ico`);
+  assert.equal(res.status, 404);
+  assert.match(await res.text(), /nothing here/);
+});
+
 test("nothing broke in any browser", () => {
   for (const page of pages) assert.deepEqual(page.errors, []);
 });
