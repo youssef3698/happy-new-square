@@ -44,7 +44,8 @@ async function api(method, path, data, as = state.player) {
   const json = await res.json().catch(() => ({}));
   if (res.status === 401 && state.player) disconnect();
   // Removed from the group, or it was deleted: carry on with what's left.
-  if (json.gone && state.player && !regrouping) {
+  // Not for savedElsewhere(), which asks for a player the page isn't showing.
+  if (json.gone && as && as === state.player && !regrouping) {
     regrouping = true;
     try { await regroup(); } finally { regrouping = false; }
   }
@@ -169,12 +170,15 @@ async function send(action) {
 
 // Another tab saved this browser's card. Fetches all of it before anything on the page changes.
 async function savedElsewhere() {
-  const { year } = state;
   const me = await api("GET", "/me");
   if (!me.player) return null;
   const groupId = pick(me.groups);
-  const board = await api("GET", `/board/${year}${groupId ? `?group=${groupId}` : ""}`, undefined, me.player);
-  return () => { connect(me, groupId); state.year = year; setBoard(board); }; // the year or group may have changed meanwhile
+  let year, board;
+  do { // again if another year was chosen meanwhile
+    year = state.year;
+    board = await api("GET", `/board/${year}${groupId ? `?group=${groupId}` : ""}`, undefined, me.player);
+  } while (year !== state.year);
+  return () => { connect(me, groupId, false); setBoard(board); }; // the group on this board, without changing which one opens next time
 }
 
 // Tabs take turns with the card in this browser, so none of them changes it while another is saving it.
@@ -194,14 +198,14 @@ async function load() {
 }
 
 const pick = (groups, wanted = remembered()) => (groups.find((g) => g.id === wanted) ?? groups[0])?.id ?? null;
-function connect({ player: p, groups }, groupId) {
+function connect({ player: p, groups }, groupId, chosen = true) {
   if (p?.id !== state.player?.id) sheet.close(); // it was about another card
   state.player = p;
   state.groups = groups;
   state.groupId = pick(groups, groupId);
   state.viewing = null;
   state.board = null;
-  remember();
+  if (chosen) remember();
 }
 function disconnect() {
   Object.assign(state, { player: null, groups: [], groupId: null, viewing: null, board: null });

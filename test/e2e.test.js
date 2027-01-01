@@ -369,6 +369,10 @@ test("the same card in two tabs, a removed member, and a double line", async () 
   await crossOff(follower, 7);
   assert.equal(new URL((await played).url()).searchParams.get("group"), shown, "plays in the group on the screen");
 
+  await mover.reload();
+  await mover.locator(".prizes").waitFor();
+  assert.equal(await mover.evaluate(() => localStorage.getItem("group")) === shown, false, "the other tab leaves your choice of group alone");
+
   const [leaver, writer] = await pair();
   const releaseGone = await hold(writer, "**/api/board/**");
   const goneAsked = writer.waitForRequest("**/api/board/**");
@@ -385,6 +389,52 @@ test("the same card in two tabs, a removed member, and a double line", async () 
   assert.equal((await goneSeen).status(), 404);
   await writer.waitForTimeout(1500);
   assert.equal(await writer.locator("dialog[open] textarea").inputValue({ timeout: 2000 }), "Still typing");
+
+  // The same, but the old answer arrives after the saved card was opened by hand
+  const [deleter, again] = await pair();
+  const oldBoard = /\/api\/board\/.*group=/;
+  const releaseOld = await hold(again, oldBoard);
+  const oldAsked = again.waitForRequest(oldBoard);
+  await startGroup(deleter, "Brief Club");
+  await oldAsked;
+  await button(deleter, "Group").click();
+  await button(deleter, "Leave this group").click();
+  await deleter.locator("dialog[open]").waitFor({ state: "detached" });
+  const typeIn3 = async (words) => {
+    await square(again, 3).click();
+    await button(again, "Edit or set a goal").click();
+    await again.locator("textarea").fill(words);
+  };
+  await typeIn3("First try");
+  await button(again, "Save").click();
+  await again.getByText("saved in another tab").waitFor();
+  await typeIn3("Second try");
+  const oldSeen = again.waitForResponse(oldBoard);
+  releaseOld();
+  assert.equal((await oldSeen).status(), 404);
+  await again.waitForTimeout(1500);
+  assert.equal(await again.locator("dialog[open] textarea").inputValue({ timeout: 2000 }), "Second try");
+
+  // Choosing another year while the saved card is on its way
+  const december = new Date(`${YEAR}-12-10T12:00:00`);
+  const keeper = await device(PHONE);
+  await keeper.clock.setFixedTime(december);
+  await keeper.goto(SITE);
+  await button(keeper, "Fill it with ideas").click();
+  await keeper.getByText("Card full.").waitFor();
+  const chooser = await keeper.context().newPage();
+  await chooser.clock.setFixedTime(december);
+  await chooser.goto(SITE);
+  const releaseYear = await hold(chooser, "**/api/board/**");
+  const yearAsked = chooser.waitForRequest("**/api/board/**");
+  await button(keeper, "Save my card").click();
+  await yearAsked;
+  await chooser.getByLabel("Year", { exact: true }).selectOption(String(YEAR + 1));
+  const nextYear = chooser.waitForResponse(`**/api/board/${YEAR + 1}*`, { timeout: 5000 });
+  releaseYear();
+  await nextYear;
+  await chooser.waitForTimeout(500);
+  assert.equal(await chooser.getByLabel("Year", { exact: true }).inputValue(), String(YEAR + 1), "the year you chose stays");
 
   // Two devices editing one square, and deleting a saved card next to a separate unsaved one
   const a = await device(PHONE);
