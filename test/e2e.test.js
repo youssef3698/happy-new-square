@@ -1,0 +1,231 @@
+// Plays in a real browser. Needs Chromium: CHROMIUM=/path/to/chromium npm test
+// SHOTS=folder saves screenshots.
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, before, test } from "node:test";
+import { chromium } from "playwright-core";
+
+const PORT = 3123;
+const SITE = `http://localhost:${PORT}`;
+const YEAR = Math.max(2027, new Date().getFullYear());
+const shots = process.env.SHOTS;
+const PHONE = { width: 375, height: 760 };
+const DESKTOP = { width: 1280, height: 900 };
+let server, browser, dir;
+const pages = [];
+
+before(async () => {
+  dir = await mkdtemp(join(tmpdir(), "bingo-"));
+  server = spawn(process.execPath, ["scripts/dev.js"], {
+    env: { ...process.env, DATABASE_URL: "", APP_ORIGIN: SITE, PORT, PGLITE_DIR: dir }, stdio: ["ignore", "pipe", "inherit"],
+  });
+  await new Promise((ok) => server.stdout.once("data", ok));
+  browser = await chromium.launch({ executablePath: process.env.CHROMIUM ?? "/usr/bin/chromium" });
+});
+after(async () => {
+  await browser?.close();
+  server?.kill();
+  await rm(dir, { recursive: true, force: true });
+});
+
+async function device(viewport) {
+  const ctx = await browser.newContext({ viewport, permissions: ["clipboard-read", "clipboard-write"] });
+  const page = await ctx.newPage();
+  page.errors = [];
+  page.calls = [];
+  page.on("pageerror", (e) => page.errors.push(e.message));
+  page.on("console", (m) => /Content Security/.test(m.text()) && page.errors.push(m.text()));
+  page.on("request", (r) => r.url().includes("/api/") && page.calls.push(r.url()));
+  page.on("dialog", (d) => d.accept());
+  pages.push(page);
+  return page;
+}
+async function shot(page, name) {
+  assert.doesNotMatch(await page.locator("body").innerText(), /\bfalse\b|undefined|\bnull\b|NaN/, `stray text in ${name}`);
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${name} scrolls sideways`);
+  if (!shots) return;
+  await page.waitForTimeout(900);
+  await page.screenshot({ path: `${shots}/${name}.png` });
+}
+const button = (page, name) => page.getByRole("button", { name, exact: true });
+const square = (page, pos) => page.locator(`[data-pos="${pos}"]`);
+async function crossOff(page, pos) {
+  await square(page, pos).click();
+  await button(page, "Cross it off").click();
+  await page.locator(`[data-pos="${pos}"].done`).waitFor();
+}
+
+test("playing alone never talks to the server", async () => {
+  const sam = await device(PHONE);
+  await sam.goto(SITE);
+  await sam.getByRole("heading", { name: `Your ${YEAR} bingo card` }).waitFor();
+  await shot(sam, "phone-1-first-visit");
+
+  // Write two, then let ideas fill the rest
+  await square(sam, 0).click();
+  await sam.locator("textarea").fill("Read 12 books");
+  await button(sam, "Use 12").click();
+  await shot(sam, "phone-2-write");
+  await button(sam, "Save and next").click();
+  await sam.locator("textarea").fill("Swim in the sea");
+  await button(sam, "Save and next").click();
+  await button(sam, "Close").click();
+  await button(sam, "Fill the rest").click();
+  assert.equal(await sam.locator(".cell.empty").count(), 0);
+  assert.match(await square(sam, 1).innerText(), /Swim in the sea/);
+  await button(sam, "Shuffle").click();
+  const texts = await sam.locator(".cell span").allInnerTexts();
+  assert.equal(new Set(texts).size, 25);
+
+  // Progress towards a goal
+  const book = sam.locator(".cell", { hasText: "Read 12 books" });
+  await book.click();
+  await sam.getByLabel("Note (optional)").fill("Dune, loved it");
+  await button(sam, "Log progress").click();
+  await sam.locator(".meter", { hasText: "1 of 12" }).waitFor();
+  await sam.getByLabel("Add", { exact: true }).fill("4");
+  await button(sam, "Log progress").click();
+  await sam.locator(".meter", { hasText: "5 of 12" }).waitFor();
+  await shot(sam, "phone-3-progress");
+  await button(sam, "Close").click();
+
+  for (const pos of [10, 11, 13, 14]) await crossOff(sam, pos);
+  await sam.getByRole("heading", { name: "Bingo!" }).waitFor();
+  await shot(sam, "phone-4-bingo");
+  await button(sam, "Back to my card").click();
+
+  await sam.reload();
+  assert.equal(await sam.locator("button.cell.done").count(), 4, "the card survives a reload");
+  await sam.waitForTimeout(shots ? 4000 : 0);
+  await shot(sam, "phone-5-card");
+  await sam.locator(".panel").first().scrollIntoViewIfNeeded();
+  await sam.evaluate(() => scrollTo(0, document.body.scrollHeight));
+  await shot(sam, "phone-6-below-the-card");
+  assert.deepEqual(sam.calls, [], "no API calls");
+
+  // Saving moves the card to the server and gives a link that works elsewhere
+  await button(sam, "Save my card").click();
+  await sam.getByRole("heading", { name: "Your private link" }).waitFor();
+  await shot(sam, "phone-7-private-link");
+  const link = await sam.locator(".link").inputValue();
+  assert.equal(await sam.evaluate(() => localStorage.getItem("cards")), null);
+  const laptop = await device(DESKTOP);
+  await laptop.goto(link);
+  await button(laptop, "Open my card here").click();
+  await laptop.getByRole("heading", { name: "Your card", exact: true }).waitFor();
+  assert.equal(await laptop.locator("button.cell.done").count(), 4);
+  assert.equal(laptop.url(), `${SITE}/`, "the key leaves the address bar");
+  await laptop.goto(`${SITE}/#me=wrong`);
+  await laptop.getByText("This private link doesn't work").waitFor();
+
+  // Delete everything
+  await button(sam, "Close").click();
+  await button(sam, "Menu").click();
+  await button(sam, "Delete all my data").click();
+  await sam.getByText("Deleted.").waitFor();
+  assert.equal(await sam.locator(".cell.empty").count(), 24);
+  await laptop.goto(SITE);
+  await laptop.reload();
+  assert.equal(await laptop.locator(".cell.empty").count(), 24);
+});
+
+test("a group races for a prize", async () => {
+  const maya = await device(DESKTOP);
+  await maya.goto(SITE);
+  await shot(maya, "desktop-1-first-visit");
+  await button(maya, "Fill it with ideas").click();
+  await button(maya, "Start a group").click();
+  await maya.getByLabel("Group name").fill("The Friday crew");
+  await maya.getByLabel("Your nickname").fill("Maya");
+  await maya.getByLabel("blue").check({ force: true });
+  await shot(maya, "desktop-2-start-a-group");
+  await button(maya, "Start").click();
+  await maya.getByRole("heading", { name: "Invite people" }).waitFor();
+  await shot(maya, "desktop-3-invite");
+  await button(maya, "Share the invite link").click();
+  const invite = await maya.evaluate(() => navigator.clipboard.readText());
+  await button(maya, "Close").click();
+  assert.equal(await maya.locator(".cell.empty").count(), 0, "the card came along");
+  await button(maya, "Edit prizes").click();
+  await maya.getByLabel("First bingo").fill("Picks the restaurant");
+  await maya.getByLabel("First full card").fill("Picks the next trip");
+  await button(maya, "Save prizes").click();
+  await maya.getByText("Picks the next trip").waitFor();
+
+  // Two friends join, one of them with a card made earlier
+  const leo = await device(PHONE);
+  await leo.goto(SITE);
+  await button(leo, "Fill it with ideas").click();
+  await leo.goto(invite);
+  await leo.getByRole("heading", { name: "Join The Friday crew" }).waitFor();
+  await leo.getByText("comes with you").waitFor();
+  await leo.getByLabel("Your nickname").fill("Leo");
+  await shot(leo, "phone-8-join");
+  await button(leo, "Join").click();
+  await leo.getByRole("heading", { name: "Your card", exact: true }).waitFor();
+  assert.equal(await leo.locator(".cell.empty").count(), 0);
+  assert.equal(await button(leo, "Edit prizes").count(), 0);
+  const ines = await device(DESKTOP);
+  await ines.goto(invite);
+  await ines.getByLabel("Your nickname").fill("Ines");
+  await button(ines, "Join").click();
+  await button(ines, "Fill it with ideas").click();
+
+  // Leo looks at Maya's square but can't change it
+  await leo.locator(".mini", { hasText: "Maya" }).click();
+  await square(leo, 0).click();
+  await leo.getByText("Maya’s square").waitFor();
+  assert.equal(await leo.locator("dialog form, dialog button.big").count(), 0);
+  await button(leo, "Close").click();
+
+  for (const pos of [1, 7, 20]) await crossOff(ines, pos);
+  for (const pos of [0, 6, 18, 24]) await crossOff(maya, pos);
+  await maya.getByText("You’re the first in the group. You win: Picks the restaurant").waitFor();
+  await shot(maya, "desktop-4-bingo");
+  await button(maya, "Back to my card").click();
+  await maya.waitForTimeout(shots ? 4500 : 0);
+
+  // Everyone hears about it
+  await ines.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await ines.getByText("Bingo! Maya got a line.").waitFor();
+  await maya.reload();
+  await maya.getByText("Won by you").waitFor();
+  await shot(maya, "desktop-5-group");
+  await leo.reload();
+  await leo.locator(".prizes").waitFor();
+  await leo.evaluate(() => document.querySelector(".prizes").scrollIntoView());
+  await shot(leo, "phone-9-race");
+  await button(leo, "Group").click();
+  await shot(leo, "phone-10-menu");
+  await button(leo, "Close").click();
+
+  // A second group, and moving between them with the same card
+  await button(leo, "Group").click();
+  await button(leo, "Start another group").click();
+  await leo.getByLabel("Group name").fill("Just us two");
+  await button(leo, "Start").click();
+  await button(leo, "Close").click();
+  assert.equal(await leo.locator(".cell.empty").count(), 0);
+  await button(leo, "Group").click();
+  await button(leo, "The Friday crew").click();
+  await leo.locator(".mini", { hasText: "Maya" }).waitFor();
+
+  // The organizer removes Ines, then the old link is dead
+  await button(maya, "Group").click();
+  await button(maya, "Remove Ines").click();
+  await maya.locator(".people li", { hasText: "Ines" }).waitFor({ state: "detached" });
+  await ines.goto(invite);
+  await ines.getByText("doesn't work any more").waitFor();
+
+  await maya.goto(`${SITE}/privacy.html`);
+  await shot(maya, "desktop-6-privacy");
+  await leo.goto(`${SITE}/privacy.html`);
+  await shot(leo, "phone-11-privacy");
+});
+
+test("nothing broke in any browser", () => {
+  for (const page of pages) assert.deepEqual(page.errors, []);
+});

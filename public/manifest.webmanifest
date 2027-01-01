@@ -1,0 +1,12 @@
+{
+  "name": "Happy New Square",
+  "short_name": "Square",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#ffcb1f",
+  "theme_color": "#ffcb1f",
+  "icons": [
+    { "src": "icon.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml" }
+  ]
+}
